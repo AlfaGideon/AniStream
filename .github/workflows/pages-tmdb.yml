@@ -76,7 +76,12 @@ jobs:
       # it is published through the already live Pages site. Once merged,
       # the commit step simply finds nothing to change and deploy-pages
       # publishes the same files.
+      # Pushes made with the default GITHUB_TOKEN cannot bypass branch
+      # protection, so the commit works on a repository where the session
+      # branch is unprotected. `continue-on-error` keeps the snapshot step
+      # itself green; the diagnosis lands in the job summary.
       - name: Commit snapshot for Pages
+        id: commit_snapshot
         if: ${{ vars.PAGES_DEPLOY_FROM_BRANCH != 'true' }}
         continue-on-error: true
         run: |
@@ -89,6 +94,24 @@ jobs:
           else
             echo "Snapshot is unchanged."
           fi
+
+      - name: Explain how the snapshot is published
+        if: always() && vars.PAGES_DEPLOY_FROM_BRANCH != 'true'
+        run: |
+          {
+            echo "### TMDB snapshot"
+            echo ""
+            if [ "${{ steps.commit_snapshot.outcome }}" = "success" ]; then
+              echo "Файлы \`pages/tmdb/\` закоммичены в ветку и публикуются через GitHub Pages."
+            else
+              echo "Коммит \`pages/tmdb/\` отклонён (защита ветки). Артефакт шага «Build TMDB snapshot» содержит готовые JSON-файлы."
+              echo ""
+              echo "Чтобы приложение получало TMDB через GitHub Pages, включите публикацию:"
+              echo "1. Смержить ветку в \`main\` (Pages уже настроен на Actions)."
+              echo "2. Задать repository variable \`PAGES_DEPLOY_FROM_BRANCH=true\`."
+              echo "3. Задать secret \`TMDB_BEARER_TOKEN\` (или \`TMDB_API_KEY\`)."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
 
   deploy:
     # Artifact deployment goes through the `github-pages` environment, which
