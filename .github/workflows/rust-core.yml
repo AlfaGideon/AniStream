@@ -7,9 +7,10 @@ name: Rust Core (WASM)
 on:
   workflow_dispatch:
   push:
+    # Every branch: the wasm artifact is rebuilt for any change to the core, so
+    # a feature branch never has to carry a stale module.
     branches:
-      - arena/fea58b73-anistream
-      - main
+      - '**'
     paths:
       - 'rust/**'
       - '.github/workflows/rust-core.yml'
