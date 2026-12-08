@@ -82,7 +82,18 @@ impl Detail {
         };
         let stripped = strip_markup(json.str_path(node, "description"));
         self.description = self.cards.intern(stripped.as_str());
-        self.studio = self.cards.intern(json.str_path(node, "members.0.name"));
+        // AniLibria lists the studio among `members` with role "studio".
+        let mut studio = "";
+        for member in json.items(json.path(node, "members")) {
+            let role = json.str_path(member, "role.value");
+            if role.eq_ignore_ascii_case("studio") {
+                studio = json.str_path(member, "name");
+                if !studio.is_empty() {
+                    break;
+                }
+            }
+        }
+        self.studio = self.cards.intern(studio);
         self.age_label = self.cards.intern(json.str_path(node, "age_rating.label"));
         self.year = json.usize_path(node, "year") as u32;
         // AniLibria reports the score out of 100 in `rating.average`.
