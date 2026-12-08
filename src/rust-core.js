@@ -204,6 +204,54 @@ export function buildMangaPages(payload, { dataSaver = false } = {}) {
 }
 
 /**
+ * Decides which catalogue cards the current tab may show.
+ *
+ * The rules (tab, playable-only, genre, year, minimal rating) used to run in
+ * `visibleItems()` on every render. They live in the Rust core now; this reads
+ * back a mask. Returns null when wasm is unavailable so the caller keeps the
+ * JS implementation.
+ */
+export function filterCards({ filter = '', playableOnly = true, genre = '', year = '', minRating = 0, saved = false, mangaPage = false, items = [] } = {}) {
+  if (!instance || !Array.isArray(items)) return null;
+  const payload = JSON.stringify({
+    filter: String(filter || ''),
+    playableOnly: Boolean(playableOnly),
+    genre: String(genre || ''),
+    year: String(year || ''),
+    minRating: Number(minRating) || 0,
+    saved: Boolean(saved),
+    mangaPage: Boolean(mangaPage),
+    items: items.map(item => ({
+      type: String(item?.type || ''),
+      mediaType: String(item?.mediaType || ''),
+      format: String(item?.format || ''),
+      playable: Boolean(item?.playable),
+      anilibriaId: Number(item?.anilibriaId) || 0,
+      unplayable: item?.unplayable === true,
+      readable: item?.readable !== false,
+      isAdult: Boolean(item?.isAdult),
+      genres: Array.isArray(item?.genres) ? item.genres.slice(0, 8) : [],
+      year: String(item?.year || ''),
+      rating: String(item?.rating ?? ''),
+    })),
+  });
+  const encoded = textEncoder.encode(payload);
+  const inputPtr = 65536;
+  const outputPtr = 1024 * 1024;
+  const outputCap = 512 * 1024;
+  const view = memory();
+  if (inputPtr + encoded.length > view.length) return null;
+  view.set(encoded, inputPtr);
+  const written = instance.filter_cards(inputPtr, encoded.length, outputPtr, outputCap);
+  if (written <= 0) return null;
+  try {
+    return JSON.parse(textDecoder.decode(memory().subarray(outputPtr, outputPtr + written)));
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Deduplicates catalogue cards in Rust. Returns `{ cards, merged, duplicates }`
  * or null when wasm is unavailable (the JS merge stays as the fallback).
  */

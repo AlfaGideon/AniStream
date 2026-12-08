@@ -11,7 +11,7 @@ import { findRutubeEpisodes } from './catalog.js';
 import { offlineShelf } from './offline-shelf.js';
 import { readCatalogCache, writeCatalogCache, describeCatalogCache, clearCatalogCache } from './catalog-cache.js';
 import { searchManga, fetchMangaTitle, fetchChapterPages, pageFallbackUrl } from './manga.js';
-import { loadRustCore } from './rust-core.js';
+import { loadRustCore, filterCards } from './rust-core.js';
 import { connectVk, disconnectVk, getVkAccessToken, refreshVkAccessToken, initializeVkAuth, isVkConnected } from './vk-auth.js';
 import { App as CapacitorApp } from '@capacitor/app';
 
@@ -97,6 +97,22 @@ function section(title, subtitle, items, action='Смотреть всё') {
 }
 function visibleItems() {
   let all = state.page === 'saved' ? [...state.saved.values()] : state.items;
+  // The filtering rules themselves live in the Rust core (src/filter.rs): it
+  // receives the cards plus the current settings and returns a keep-mask. The
+  // JS path below is the fallback for WebViews where wasm is unavailable.
+  const mask = filterCards({
+    filter: state.page === 'manga' ? '' : state.filter,
+    mangaPage: state.page === 'manga',
+    playableOnly: state.page !== 'saved' && state.settings.playableOnly !== false,
+    saved: state.page === 'saved',
+    genre: state.genreFilter,
+    year: state.yearFilter,
+    minRating: state.minRating,
+    items: all,
+  });
+  if (mask && Array.isArray(mask.mask) && mask.mask.length === all.length) {
+    return all.filter((_, index) => mask.mask[index] === 1);
+  }
   if (state.page === 'manga') all=all.filter(item => ['Манга','Ранобэ'].includes(item.type));
   else if (state.page !== 'saved') {
     if (state.filter === 'Аниме') all=all.filter(item => item.type === 'Аниме' || item.mediaType === 'VIDEO' || (item.type === '18+' && item.mediaType === 'ANIME'));
