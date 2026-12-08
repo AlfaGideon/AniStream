@@ -22,6 +22,10 @@ on:
         description: 'How many titles to snapshot'
         required: false
         default: '120'
+      commit_snapshot:
+        description: 'Commit the snapshot into the repository (needed while the GitHub Pages environment only allows main)'
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -37,7 +41,7 @@ jobs:
     runs-on: ubuntu-24.04
     environment:
       name: github-pages
-      url: ${{ steps.deploy.outputs.page_url }}
+      url: ${{ steps.deploy.outputs.page_url || 'https://alfagideon.github.io/AniStream/tmdb/index.json' }}
     steps:
       - name: Check out project
         uses: actions/checkout@v7
@@ -66,14 +70,35 @@ jobs:
           cp -r releases pages/releases 2>/dev/null || true
           ls -R pages | head -40
 
+      # The `github-pages` environment only accepts deployments from `main`.
+      # Until this branch is merged, the snapshot is committed to the repo so
+      # it is published through the already live Pages site. Once merged,
+      # the commit step simply finds nothing to change and deploy-pages
+      # publishes the same files.
+      - name: Commit snapshot for Pages
+        if: ${{ vars.PAGES_DEPLOY_FROM_BRANCH != 'true' }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add pages
+          if ! git diff --cached --quiet; then
+            git commit -m "Update TMDB snapshot $(date -u '+%Y-%m-%d %H:%M UTC') [skip ci]"
+            git push
+          else
+            echo "Snapshot is unchanged."
+          fi
+
       - name: Configure Pages
+        if: ${{ vars.PAGES_DEPLOY_FROM_BRANCH == 'true' }}
         uses: actions/configure-pages@v5
 
       - name: Upload Pages artifact
+        if: ${{ vars.PAGES_DEPLOY_FROM_BRANCH == 'true' }}
         uses: actions/upload-pages-artifact@v3
         with:
           path: pages
 
       - name: Deploy to GitHub Pages
         id: deploy
+        if: ${{ vars.PAGES_DEPLOY_FROM_BRANCH == 'true' }}
         uses: actions/deploy-pages@v4
