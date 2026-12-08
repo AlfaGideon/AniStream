@@ -25,6 +25,7 @@ on:
 
 permissions:
   contents: read
+  issues: write
 
 jobs:
   probe:
@@ -46,6 +47,13 @@ jobs:
       - name: Job summary
         if: always()
         run: cat probe/summary.md >> "$GITHUB_STEP_SUMMARY" || true
+
+      - name: Publish report as an issue comment
+        if: always()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PROBE_REPORT: probe/report.json
+        run: node scripts/publish-probe-report.mjs
 
       - name: Upload probe report
         if: always()
