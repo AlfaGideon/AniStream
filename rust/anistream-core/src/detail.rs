@@ -407,7 +407,7 @@ mod tests {
     fn accepts_a_wrapped_data_object() {
         let wrapped = format!(r#"{{"data":{}}}"#, PAYLOAD);
         let json = dump(&wrapped);
-        assert!(json.contains("\"anilibriaId\":9542"));
+        assert!(json.contains("\"anilibriaId\":9542"), "WRAPPED_OUT<<{}>>", json);
     }
 
     #[test]
@@ -415,7 +415,10 @@ mod tests {
         // The crate's own JSON parser must be able to re-read what we wrote.
         let json = dump(PAYLOAD);
         let leaked: &'static str = Box::leak(json.clone().into_boxed_str());
-        let parsed = Json::parse(leaked).expect("output must parse");
+        let parsed = match Json::parse(leaked) {
+            Some(parsed) => parsed,
+            None => panic!("PARSE_FAILED<<{}>>", leaked),
+        };
         assert_eq!(parsed.usize_path(1, "anilibriaId"), 9542);
         assert_eq!(parsed.str_path(1, "ageLabel"), "16+");
     }
