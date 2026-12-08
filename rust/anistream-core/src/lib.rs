@@ -1,23 +1,19 @@
-#![cfg_attr(not(test), no_std)]
-
 //! AniStream core — the hot path of catalogue + player decisions.
 //!
-//! Runs as a WebAssembly module without an allocator: every operation is
-//! allocation-free and works on a fixed 64 KiB scratch buffer, so the same
-//! code can be used from the web bundle, from Node and from tests.
+//! Same code in two shapes:
+//!   * default (std)  — used by `cargo test` and any host tooling;
+//!   * `--features wasm` (no_std) — exported C ABI compiled to WebAssembly.
 //!
-//! Exported ABI (all integers/flags, call via a thin JS wrapper):
-//!   abi_version() -> 1
-//!   normalize_title(ptr, len) -> 1 when a title was written
-//!   same_title(a_ptr, a_len, b_ptr, b_len) -> 1 when equal
-//!   score_match(query_ptr, q_len, title_ptr, t_len) -> 0..=3 (lower is better)
-//!   pick_quality(q1080, q720, q480) -> 1 | 2 | 3 | 0
-//!   looks_like_hls(ptr, len) -> 1 | 0
-//!   parse_episode_number(ptr, len) -> number or 0
-//!   count_playable(list_ptr, len, stride) -> count
-//!
-//! Example: "Episode #07" and "Серия 7" both normalize to the same key, so a
-//! card and a player result can be matched in O(n) instead of fuzzy regexes.
+//! Every operation is allocation-free: results are written to a fixed 64 KiB
+//! scratch buffer, so the wasm module stays tiny and fast.
+
+#![cfg_attr(feature = "wasm", no_std)]
+
+#[cfg(feature = "wasm")]
+#[panic_handler]
+fn panic(_info: &core::panic::PanicInfo) -> ! {
+    loop {}
+}
 
 const SCRATCH: usize = 65536;
 static mut OUT: [u8; SCRATCH] = [0; SCRATCH];
@@ -25,13 +21,6 @@ static mut OUT: [u8; SCRATCH] = [0; SCRATCH];
 fn out_ptr() -> *mut u8 {
     // SAFETY: single-threaded wasm; OUT is only touched inside these calls.
     core::ptr::addr_of_mut!(OUT) as *mut u8
-}
-
-/// `no_std` builds need an explicit panic handler.
-#[cfg(not(test))]
-#[panic_handler]
-fn panic(_info: &core::panic::PanicInfo) -> ! {
-    loop {}
 }
 
 

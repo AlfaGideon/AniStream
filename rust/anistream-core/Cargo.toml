@@ -8,13 +8,14 @@ license = "MIT"
 [lib]
 crate-type = ["cdylib", "rlib"]
 
-# The library is no_std for the wasm target only (see src/lib.rs).
-# Host builds (cargo test) link std, which is why panic=abort is scoped here.
 [profile.release]
 opt-level = "z"
 lto = true
 codegen-units = 1
+panic = "abort"
 strip = true
 
-[profile.test]
-panic = "abort"
+[features]
+default = []
+# `cargo build --features wasm --target wasm32-unknown-unknown`
+wasm = []
