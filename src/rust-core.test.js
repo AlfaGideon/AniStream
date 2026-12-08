@@ -8,8 +8,8 @@ import {
 test('the Rust core loads and reports its ABI', async () => {
   const core = await loadRustCore();
   assert.ok(core, 'wasm module must instantiate');
-  assert.equal(core.abi_version(), 2);
-  for (const name of ['normalize_title_into', 'same_title', 'score_match', 'pick_quality', 'looks_like_hls', 'parse_episode_number', 'count_playable']) {
+  assert.equal(core.abi_version(), 3);
+  for (const name of ['normalize_title_into', 'same_title', 'score_match', 'pick_quality', 'looks_like_hls', 'parse_episode_number', 'count_playable', 'anilibria_cards', 'anilibria_detail', 'manga_pages', 'merge_cards']) {
     assert.equal(typeof core[name], 'function', `${name} must be exported`);
   }
 });
