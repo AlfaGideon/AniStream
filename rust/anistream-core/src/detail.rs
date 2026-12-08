@@ -162,7 +162,7 @@ impl Detail {
         write_num(out, self.id);
         sep(out);
         push_key(out, b"source");
-        push_str(out, b"AniLibria");
+        push_escaped(out, "AniLibria");
         sep(out);
         push_key(out, b"title");
         push_escaped(out, self.cards.text(self.title));
