@@ -73,14 +73,21 @@ async function probe(name, url, { method = 'GET', headers = {}, body, expect = '
 const api = 'https://api.anilibria.tv/v3';
 const alt = 'https://api.anilibria.top/api/v1';
 
+// AniLibria v3 was retired (410 Gone); the live API is anilibria.top/api/v1.
+const v1 = 'https://anilibria.top/api/v1';
 const targets = [
-  ['anilibria.updates', `${api}/title/updates?limit=3`],
-  ['anilibria.updates.alt', `${alt}/title/updates?limit=3`],
-  ['anilibria.search', `${api}/title/search?search=${encodeURIComponent(SEARCH)}&limit=3`],
-  ['anilibria.byId', `${api}/title?id=9000`],
+  ['v1.updates', `${v1}/anime/releases/latest?limit=3`],
+  ['v1.catalog', `${v1}/anime/catalog/releases?limit=2&page=1`],
+  ['v1.search', `${v1}/app/search/releases?query=${encodeURIComponent(SEARCH)}`],
+  ['v1.release', `${v1}/anime/release/${process.env.PROBE_RELEASE_ALIAS || 'frieren'}`],
+  ['v3.updates.retired', `${api}/title/updates?limit=1`],
   ['anilibria.sitePage', 'https://anilibria.tv/', { expect: 'text' }],
   ['rutube.search', `https://rutube.ru/api/video/?query=${encodeURIComponent(RUTUBE_QUERY)}&limit=3&format=json`],
+  ['rutube.search.html', `https://rutube.ru/api/search/video/?query=${encodeURIComponent(RUTUBE_QUERY)}&limit=3`],
   ['rutube.embed', 'https://rutube.ru/play/embed/abc123def456', { expect: 'text' }],
+  ['kinopoisk.api', `https://kinopoiskapiunofficial.tech/api/v2.1/films/search-by-keyword?keyword=${encodeURIComponent(SEARCH)}`],
+  ['yummyanime.api', `https://yummyanime.tv/api/v3/search?query=${encodeURIComponent(SEARCH)}`],
+  ['animego.api', `https://animego.org/search/anime?q=${encodeURIComponent(SEARCH)}`],
   ['shikimori.animes', `https://shikimori.one/api/animes?limit=3&order=popularity&search=${encodeURIComponent(SEARCH)}`],
   ['anilist.graphql', 'https://graphql.anilist.co', {
     method: 'POST',
