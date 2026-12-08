@@ -47,14 +47,53 @@ pub struct Settings<'a> {
     manga_page: bool,
 }
 
-fn text_equals_ignore_case(haystack: &str, needle: &str) -> bool {
-    haystack.len() == needle.len() && haystack.eq_ignore_ascii_case(needle)
+/// Case-insensitive compare for short labels (tab names, genre, year).
+///
+/// `str::to_lowercase` needs an allocator the wasm build does not have, and the
+/// title folding is the wrong tool here: it strips punctuation and would turn
+/// `"18+"` into `"18"`. This folds only letter case — ASCII and Cyrillic — and
+/// compares the result, so `"Драма"` equals `"драма"` and `"18+"` stays `"18+"`.
+fn same_text_ignore_case(a: &str, b: &str) -> bool {
+    if a.len() != b.len() { return false; }
+    let mut left = [0u8; 256];
+    let mut right = [0u8; 256];
+    if a.len() > left.len() { return a == b; }
+    let left_len = fold_case(a.as_bytes(), &mut left);
+    let right_len = fold_case(b.as_bytes(), &mut right);
+    left_len == right_len && left[..left_len] == right[..right_len]
 }
 
-/// Genre comparison is per-character folding, because the labels carry Russian
-/// text and the app lowercases both sides with `toLocaleLowerCase`.
-fn same_text_ignore_case(a: &str, b: &str) -> bool {
-    a.to_lowercase() == b.to_lowercase()
+/// Lowercases ASCII and Cyrillic into `out`; returns the number of bytes.
+fn fold_case(input: &[u8], out: &mut [u8]) -> usize {
+    let mut written = 0usize;
+    let mut index = 0usize;
+    while index < input.len() {
+        let byte = input[index];
+        if byte == 0xD0 && index + 1 < input.len() {
+            let trail = input[index + 1];
+            let (lead, low) = if (0x90..=0x9F).contains(&trail) {
+                (0xD0u8, trail + 0x20)          // А-П -> а-п
+            } else if (0xA0..=0xAF).contains(&trail) {
+                (0xD1u8, trail - 0x20)          // Р-Я -> р-я
+            } else if trail == 0x81 {
+                (0xD1u8, 0x91u8)                // Ё -> ё
+            } else {
+                (0xD0u8, trail)
+            };
+            if written + 2 <= out.len() {
+                out[written] = lead;
+                out[written + 1] = low;
+            }
+            written += 2;
+            index += 2;
+            continue;
+        }
+        let folded = if byte.is_ascii_uppercase() { byte + 32 } else { byte };
+        if written < out.len() { out[written] = folded; }
+        written += 1;
+        index += 1;
+    }
+    written.min(out.len())
 }
 
 fn parse_rating(text: &str) -> u32 {
@@ -92,17 +131,17 @@ fn read_item(json: &Json, node: usize) -> Item {
     let media_type = json.str_path(node, "mediaType");
     let kind = json.str_path(node, "type");
     let format = json.str_path(node, "format");
-    let is_video = text_equals_ignore_case(media_type, "VIDEO");
-    let adult_card = text_equals_ignore_case(kind, FILTER_ADULT);
+    let is_video = same_text_ignore_case(media_type, "VIDEO");
+    let adult_card = same_text_ignore_case(kind, FILTER_ADULT);
     Item {
         is_video,
-        is_anime: text_equals_ignore_case(kind, FILTER_ANIME)
+        is_anime: same_text_ignore_case(kind, FILTER_ANIME)
             || is_video
-            || (adult_card && text_equals_ignore_case(media_type, "ANIME")),
-        is_manga: text_equals_ignore_case(kind, FILTER_MANGA)
-            || (adult_card && text_equals_ignore_case(media_type, "MANGA")),
-        is_novel: text_equals_ignore_case(kind, FILTER_NOVEL)
-            || (adult_card && text_equals_ignore_case(format, "NOVEL")),
+            || (adult_card && same_text_ignore_case(media_type, "ANIME")),
+        is_manga: same_text_ignore_case(kind, FILTER_MANGA)
+            || (adult_card && same_text_ignore_case(media_type, "MANGA")),
+        is_novel: same_text_ignore_case(kind, FILTER_NOVEL)
+            || (adult_card && same_text_ignore_case(format, "NOVEL")),
         is_adult: json.truthy(json.path(node, "isAdult")),
         unplayable: json.truthy(json.path(node, "unplayable")),
         readable: optional_flag(json, node, "readable"),
@@ -113,11 +152,11 @@ fn read_item(json: &Json, node: usize) -> Item {
 
 /// The tab rule. Mirrors the `if (state.filter === ...)` chain exactly.
 fn matches_tab(item: &Item, filter: &str) -> bool {
-    if text_equals_ignore_case(filter, FILTER_ANIME) { return item.is_anime; }
-    if text_equals_ignore_case(filter, FILTER_MANGA) { return item.is_manga; }
-    if text_equals_ignore_case(filter, FILTER_NOVEL) { return item.is_novel; }
-    if text_equals_ignore_case(filter, FILTER_VIDEO) { return item.is_video; }
-    if text_equals_ignore_case(filter, FILTER_ADULT) { return item.is_adult; }
+    if same_text_ignore_case(filter, FILTER_ANIME) { return item.is_anime; }
+    if same_text_ignore_case(filter, FILTER_MANGA) { return item.is_manga; }
+    if same_text_ignore_case(filter, FILTER_NOVEL) { return item.is_novel; }
+    if same_text_ignore_case(filter, FILTER_VIDEO) { return item.is_video; }
+    if filter == FILTER_ADULT { return item.is_adult; }
     let _ = FILTER_ALL;
     true
 }
@@ -174,8 +213,8 @@ pub fn filter_catalogue(json: &Json, root: usize, out: &mut Vec<u8>) {
             let mut keep = true;
             if settings.manga_page {
                 keep = item.is_manga || item.is_novel;
-            } else if !text_equals_ignore_case(settings.filter, FILTER_ALL)
-                && !text_equals_ignore_case(settings.filter, "Все") {
+            } else if !same_text_ignore_case(settings.filter, FILTER_ALL)
+                && !same_text_ignore_case(settings.filter, "Все") {
                 keep = matches_tab(&item, settings.filter);
             }
             if keep {
