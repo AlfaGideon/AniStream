@@ -40,7 +40,7 @@ impl Json {
         parser.nodes.push(Node { kind: Kind::Null, start: 0, end: 0, first: NONE, next: NONE });
         let mut index = 0usize;
         skip_ws(source, &mut index);
-        let root = parser.value(&mut index)?;
+        let _root = parser.value(&mut index)?;
         Some(Json { nodes: parser.nodes, source })
     }
 

@@ -73,7 +73,7 @@ pub struct Catalog {
 }
 
 impl Catalog {
-    fn new(capacity: usize) -> Catalog {
+    pub fn new(capacity: usize) -> Catalog {
         Catalog {
             releases: Vec::with_capacity(capacity),
             episodes: Vec::with_capacity(capacity * 4),
