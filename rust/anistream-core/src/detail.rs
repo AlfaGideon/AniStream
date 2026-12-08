@@ -81,7 +81,8 @@ impl Detail {
             let written = prefix_origin(poster_raw, &mut buffer);
             self.cards.intern(core::str::from_utf8(&buffer[..written]).unwrap_or(""))
         };
-        self.description = self.cards.intern(&strip_markup(json.str_path(node, "description")));
+        let stripped = strip_markup(json.str_path(node, "description"));
+        self.description = self.cards.intern(stripped.as_str());
         self.studio = self.cards.intern(json.str_path(node, "members.0.name"));
         self.age_label = self.cards.intern(json.str_path(node, "age_rating.label"));
         self.year = json.usize_path(node, "year") as u32;
@@ -193,7 +194,7 @@ impl Detail {
             }
             push_escaped(out, core::str::from_utf8(&buffer[..written]).unwrap_or("—"));
         } else {
-            push_str(out, "—");
+            push_str(out, "—".as_bytes());
         }
         sep(out);
         push_key(out, b"ageLabel");
