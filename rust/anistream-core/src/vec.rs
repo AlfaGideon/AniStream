@@ -8,18 +8,62 @@
 use core::cell::UnsafeCell;
 
 const SLAB_BYTES: usize = 3 * 1024 * 1024;
-
-#[repr(C, align(8))]
-struct Slab(UnsafeCell<[u8; SLAB_BYTES]>);
-
-// SAFETY: wasm is single-threaded; every access happens inside one exported call
-// (the JS bridge never re-enters while a call is in flight).
-unsafe impl Sync for Slab {}
-
-static SLAB: Slab = Slab(UnsafeCell::new([0u8; SLAB_BYTES]));
-
 const HEADER: usize = core::mem::size_of::<usize>();
-static mut OFFSET: usize = 0;
+
+// The bump arena is a fixed slab. The wasm build is single threaded, so a
+// `static` is exactly right there; the native build runs `cargo test` in
+// parallel threads, and a shared slab made concurrent parses corrupt each
+// other (the tests failed at random). The host build therefore gets one arena
+// per thread.
+#[cfg(feature = "wasm")]
+mod arena {
+    use core::cell::UnsafeCell;
+
+    #[repr(C, align(8))]
+    struct Slab(UnsafeCell<[u8; super::SLAB_BYTES]>);
+
+    // SAFETY: wasm is single-threaded; every access happens inside one exported
+    // call (the JS bridge never re-enters while a call is in flight).
+    unsafe impl Sync for Slab {}
+
+    static SLAB: Slab = Slab(UnsafeCell::new([0u8; super::SLAB_BYTES]));
+    static mut OFFSET: usize = 0;
+
+    #[allow(static_mut_refs)]
+    pub fn base() -> *mut u8 {
+        SLAB.0.get() as *mut u8
+    }
+
+    pub fn offset() -> usize {
+        unsafe { OFFSET }
+    }
+
+    pub fn set_offset(value: usize) {
+        unsafe { OFFSET = value; }
+    }
+}
+
+#[cfg(not(feature = "wasm"))]
+mod arena {
+    use core::cell::{Cell, UnsafeCell};
+
+    thread_local! {
+        static SLAB: UnsafeCell<[u8; super::SLAB_BYTES]> = const { UnsafeCell::new([0u8; super::SLAB_BYTES]) };
+        static OFFSET: Cell<usize> = const { Cell::new(0) };
+    }
+
+    pub fn base() -> *mut u8 {
+        SLAB.with(|slab| slab.get() as *mut u8)
+    }
+
+    pub fn offset() -> usize {
+        OFFSET.with(|offset| offset.get())
+    }
+
+    pub fn set_offset(value: usize) {
+        OFFSET.with(|offset| offset.set(value));
+    }
+}
 
 pub struct Vec<T: Copy> {
     ptr: *mut T,
@@ -112,17 +156,17 @@ impl<T: Copy> Default for Vec<T> {
 
 /// Resets the slab. Called at the start of every exported wasm call.
 pub fn reset() {
-    unsafe { OFFSET = 0; }
+    arena::set_offset(0);
 }
 
 unsafe fn alloc_raw(bytes: usize) -> *mut u8 {
     let aligned = (bytes + 7) & !7usize;
-    let base = SLAB.0.get() as *mut u8;
-    let offset = OFFSET;
+    let base = arena::base();
+    let offset = arena::offset();
     if offset + aligned + HEADER > SLAB_BYTES {
         return core::ptr::null_mut();
     }
-    OFFSET = offset + aligned + HEADER;
+    arena::set_offset(offset + aligned + HEADER);
     // Keep the size so callers could reclaim; a bump allocator only grows until reset().
     let block = base.add(offset);
     core::ptr::write(block as *mut usize, aligned);
