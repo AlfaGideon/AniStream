@@ -24,8 +24,16 @@ static mut OUT: [u8; SCRATCH] = [0; SCRATCH];
 
 fn out_ptr() -> *mut u8 {
     // SAFETY: single-threaded wasm; OUT is only touched inside these calls.
-    unsafe { core::ptr::addr_of_mut!(OUT) as *mut u8 }
+    core::ptr::addr_of_mut!(OUT) as *mut u8
 }
+
+/// `no_std` builds need an explicit panic handler.
+#[cfg(not(test))]
+#[panic_handler]
+fn panic(_info: &core::panic::PanicInfo) -> ! {
+    loop {}
+}
+
 
 fn slice(ptr: *const u8, len: usize) -> &'static [u8] {
     if ptr.is_null() || len == 0 || len > SCRATCH {
