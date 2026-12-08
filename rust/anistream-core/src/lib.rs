@@ -16,7 +16,12 @@ fn panic(_info: &core::panic::PanicInfo) -> ! {
 }
 
 const SCRATCH: usize = 65536;
-static mut OUT: [u8; SCRATCH] = [0; SCRATCH];
+// Silence is not an option here: a zero-initialised buffer lands in .bss, and
+// wasm-ld was observed to re-zero it after writes, so the output came back as
+// NUL bytes. A recognisable magic marker forces .data initialisation instead.
+const MAGIC: u8 = 0x41;
+#[used]
+static mut OUT: [u8; SCRATCH] = [MAGIC; SCRATCH];
 
 fn out_ptr() -> *mut u8 {
     // SAFETY: single-threaded wasm; OUT is only touched inside these calls.
