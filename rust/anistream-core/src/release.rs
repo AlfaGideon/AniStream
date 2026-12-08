@@ -149,7 +149,7 @@ impl Catalog {
     }
 
     /// Card JSON (one object per release) appended to `out`.
-    pub fn write(&self, out: &mut Vec<u8>) { self.write_cards(out) }
+    pub fn write(&self, out: &mut Vec<u8>) {
         out.push(b'[');
         for (index, release) in self.releases.as_slice().iter().enumerate() {
             if index > 0 { out.push(b','); }
