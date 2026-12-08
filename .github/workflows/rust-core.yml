@@ -29,6 +29,15 @@ jobs:
           rustup default stable
           rustc --version
 
+      - name: Publish cargo output
+        if: always()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          COMMENT_ISSUE_TITLE: CI logs
+          COMMENT_FILE: /tmp/cargo-test.log
+          COMMENT_HEADING: rust-core cargo test
+        run: node scripts/post-run-comment.mjs || true
+
       - name: Unit tests (native)
         working-directory: rust/anistream-core
         run: |
