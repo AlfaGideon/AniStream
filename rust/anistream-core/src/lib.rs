@@ -43,6 +43,11 @@ pub extern "C" fn abi_version() -> i32 {
 
 /// Lowercase, collapse separators and drop punctuation into OUT.
 /// Returns the number of bytes written.
+///
+/// Cyrillic is handled at UTF-8 level: А-Я live at U+0410..U+042F and а-я at
+/// U+0430..U+044F, so the lead byte 0xD0 stays the same and only the trail byte
+/// moves by +0x20. Ё/ё (U+0401/U+0451, lead 0xD0/0xD1) are mapped to the same
+/// trail bytes as Е/е so "Ёлка" and "елка" compare equal.
 #[no_mangle]
 pub extern "C" fn normalize_title(ptr: *const u8, len: usize) -> i32 {
     let input = slice(ptr, len);
@@ -51,56 +56,71 @@ pub extern "C" fn normalize_title(ptr: *const u8, len: usize) -> i32 {
     }
     let out = out_ptr();
     let mut written = 0usize;
-    let mut last_was_space = true;
+    let mut pending_space = false;
     let mut i = 0usize;
-    while i < input.len() && written < SCRATCH {
+
+    macro_rules! push {
+        ($byte:expr) => {{
+            if written < SCRATCH {
+                unsafe { *out.add(written) = $byte; }
+                written += 1;
+            }
+        }};
+    }
+
+    while i < input.len() {
         let byte = input[i];
-        // UTF-8 Cyrillic uppercase: 0xD0 0x90..0xAF -> 0xD0 0xB0..0x8F pattern.
-        if byte == 0xD0 && i + 1 < input.len() {
-            let next = input[i + 1];
-            let lowered = if (0x90..=0xAF).contains(&next) {
-                Some(next + 0x20) // А-Я -> а-я
-            } else if next == 0x81 {
-                Some(0x91) // Ё -> ё
-            } else {
-                None
+        // Cyrillic two-byte sequences.
+        if byte == 0xD0 || byte == 0xD1 {
+            if i + 1 >= input.len() {
+                break;
+            }
+            let trail = input[i + 1];
+            let mapped = match (byte, trail) {
+                // Ё (U+0401) and ё (U+0451) -> е (U+0435)
+                (0xD0, 0x81) | (0xD1, 0x91) => Some((0xD0u8, 0xB5u8)),
+                // А-Я (U+0410..U+042F) -> а-я (U+0430..U+044F)
+                (0xD0, t) if (0x90..=0xAF).contains(&t) => Some((0xD0u8, t + 0x20)),
+                // already lowercase а-я
+                (0xD0, t) if (0xB0..=0xBF).contains(&t) => Some((0xD0u8, t)),
+                // р-я (U+0440..U+044F)
+                (0xD1, t) if (0x80..=0x8F).contains(&t) => Some((0xD1u8, t)),
+                _ => None,
             };
-            if let Some(value) = lowered {
-                // SAFETY: written < SCRATCH checked in the loop condition.
-                unsafe { *out.add(written) = 0xD0; }
-                written += 1;
-                if written < SCRATCH { unsafe { *out.add(written) = value; } }
-                written += 1;
-                last_was_space = false;
+            if let Some((lead, trail_byte)) = mapped {
+                if pending_space && written > 0 {
+                    push!(b' ');
+                }
+                pending_space = false;
+                push!(lead);
+                push!(trail_byte);
                 i += 2;
                 continue;
             }
-        }
-        let keep = byte.is_ascii_alphanumeric();
-        let separator = byte == b' ' || byte == b'-' || byte == b'_' || byte == b':' || byte == b'.' || byte == b'#' || byte == b'/';
-        if keep {
-            if written < SCRATCH { unsafe { *out.add(written) = ascii_lower(byte); } }
-            written += 1;
-            last_was_space = false;
-        } else if separator || byte >= 0x80 {
-            // Keep non-ASCII (Cyrillic lowercase, digits) as-is; collapse spaces.
-            let is_space = byte == b' ' || separator;
-            if is_space {
-                if !last_was_space && written < SCRATCH {
-                    unsafe { *out.add(written) = b' '; }
-                    written += 1;
-                    last_was_space = true;
-                }
-            } else {
-                if written < SCRATCH { unsafe { *out.add(written) = byte; } }
-                written += 1;
-                last_was_space = false;
+            // Other Cyrillic (lowercase р-я etc. already covered); copy verbatim.
+            if pending_space && written > 0 {
+                push!(b' ');
             }
+            pending_space = false;
+            push!(byte);
+            push!(trail);
+            i += 2;
+            continue;
+        }
+        if byte.is_ascii_alphanumeric() {
+            if pending_space && written > 0 {
+                push!(b' ');
+            }
+            pending_space = false;
+            push!(ascii_lower(byte));
+        } else if byte < 0x80 {
+            // punctuation and spaces act as separators
+            pending_space = written > 0;
+        } else {
+            // other multi-byte UTF-8: copy as separators to stay ASCII-safe
+            pending_space = written > 0;
         }
         i += 1;
-    }
-    while written > 0 && unsafe { *out.add(written - 1) } == b' ' {
-        written -= 1;
     }
     written as i32
 }
