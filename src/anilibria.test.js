@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {
   mapAnilibriaRelease, episodeHls, episodeQuality, absoluteUrl,
   fetchAnilibriaCatalog, fetchAnilibriaTitle, findAnilibriaMatches,
-  rankMatches, clearAnilibriaCache,
+  rankMatches, clearAnilibriaCache, isSameStory,
 } from './anilibria.js';
 
 // Shape copied from a real response captured by the probe workflow
@@ -89,8 +89,10 @@ test('catalog reads a real { data, meta } response', async t => {
   const result = await fetchAnilibriaCatalog({ search: 'Фрирен', page: 1 });
   assert.equal(result.items.length, 1);
   assert.equal(result.items[0].anilibriaId, 9542);
-  assert.equal(result.hasNext, true); // meta.pagination.total_page (3) > page (1)
-  assert.match(calls[0], /anilibria\.top\/api\/v1\/anime\/catalog\/releases\?search=/);
+  // the search endpoint has no pagination: it returns the whole result set
+  assert.equal(result.hasNext, false);
+  // the search must hit /app/search/releases?query= — catalog ignores filters
+  assert.match(calls[0], /anilibria\.top\/api\/v1\/app\/search\/releases\?query=/);
 });
 
 test('updates feed reads a bare array response', async t => {
@@ -144,4 +146,43 @@ test('findAnilibriaMatches returns [] when the API fails', async t => {
   globalThis.fetch = async () => { throw new TypeError('Failed to fetch'); };
   assert.deepEqual(await findAnilibriaMatches('Фрирен'), []);
   assert.deepEqual(await findAnilibriaMatches(''), []);
+});
+
+// Regression: the catalogue endpoint ignored its filters and returned the same
+// page for every query, so every card opened the same release ("...в гоблина").
+test('different queries reach the search endpoint and return different releases', async t => {
+  clearAnilibriaCache();
+  const original = globalThis.fetch;
+  t.after(() => { globalThis.fetch = original; });
+  const seen = [];
+  const GOBLIN = { id: 10338, name: { main: 'Я перевоплотился в гоблина, вопросы есть?' }, year: 2026, type: { value: 'TV' }, episodes: [] };
+  const GENSIN = { id: 7100, name: { main: 'Геншин Импакт' }, year: 2020, type: { value: 'TV' }, episodes: [{ ordinal: 1, hls_720: 'https://cdn/g1.m3u8' }] };
+  globalThis.fetch = async url => {
+    const href = decodeURIComponent(String(url));
+    seen.push(href);
+    const query = new URL(href).searchParams.get('query') || '';
+    const data = /гоблин/i.test(query) ? [GOBLIN] : /геншин/i.test(query) ? [GENSIN] : [];
+    return { ok: true, status: 200, json: async () => data };
+  };
+  const goblin = await fetchAnilibriaCatalog({ search: 'гоблин' });
+  const genshin = await fetchAnilibriaCatalog({ search: 'Геншин' });
+  assert.equal(goblin.items[0].anilibriaId, 10338);
+  assert.equal(genshin.items[0].anilibriaId, 7100);
+  assert.equal(genshin.items[0].episodeList[0].hls, 'https://cdn/g1.m3u8');
+  assert.ok(seen.every(url => url.includes('/app/search/releases?query=')), 'search must not use the catalog endpoint');
+  assert.ok(seen.some(url => /query=гоблин/.test(url)) && seen.some(url => /query=Геншин/.test(url)));
+});
+
+test('does not accept a search result that describes a different anime', async t => {
+  clearAnilibriaCache();
+  const original = globalThis.fetch;
+  t.after(() => { globalThis.fetch = original; });
+  globalThis.fetch = async () => ({ ok: true, status: 200, json: async () => [{ id: 10338, name: { main: 'Я перевоплотился в гоблина, вопросы есть?' }, year: 2026, type: { value: 'TV' }, episodes: [] }] });
+  const matches = await findAnilibriaMatches('Геншин Импакт');
+  assert.deepEqual(matches, [], 'a mismatched release must not be returned as the source');
+  assert.equal(isSameStory('Геншин Импакт', { russianTitle: 'Я перевоплотился в гоблина, вопросы есть?' }), false);
+  assert.equal(isSameStory('Фрирен', { russianTitle: 'Провожающая в последний путь Фрирен' }), true);
+  assert.equal(isSameStory('Наруто', { russianTitle: 'Наруто Ураганные хроники' }), true);
+  assert.equal(isSameStory('Атака титанов', { russianTitle: 'Атака титанов' }), true);
+  assert.equal(isSameStory('Блич', { russianTitle: 'Наруто' }), false);
 });

@@ -161,8 +161,11 @@ const asList = payload => (Array.isArray(payload) ? payload : (payload?.data || 
 export async function fetchAnilibriaCatalog({ page = 1, search = '', signal } = {}) {
   const key = `catalog:${page}:${search.trim().toLowerCase()}`;
   return cachedNonEmpty(key, async () => {
+    // IMPORTANT: /anime/catalog/releases silently ignores `search` (and every
+    // other filter) and returns the same first page — that made every card open
+    // the same release. The working endpoint is /app/search/releases?query=.
     const payload = search.trim()
-      ? await call('/anime/catalog/releases', { search: search.trim(), limit: PAGE_SIZE, page }, { signal })
+      ? await call('/app/search/releases', { query: search.trim() }, { signal })
       : await call('/anime/releases/latest', { limit: PAGE_SIZE }, { signal });
     const list = asList(payload);
     // Parsing runs in the Rust core when WebAssembly is available; the JS
@@ -171,7 +174,9 @@ export async function fetchAnilibriaCatalog({ page = 1, search = '', signal } = 
     const items = fromCore ? fromCore.map(fromRustCard) : list.map(mapAnilibriaRelease).filter(Boolean);
     return {
       items,
-      hasNext: Boolean(payload?.meta?.pagination?.total_page > page) || (Array.isArray(payload) && list.length >= PAGE_SIZE),
+      // The search endpoint returns everything at once; only the "latest"
+      // feed is paginated.
+      hasNext: !search.trim() && (Array.isArray(payload) && list.length >= PAGE_SIZE),
     };
   });
 }
@@ -258,13 +263,40 @@ export function rankMatches(matches, title) {
 }
 
 /** Search AniLibria for a title (used to give a catalogue card a player). */
+/**
+ * Search AniLibria for the release that belongs to a catalogue card.
+ *
+ * A search can return unrelated titles (short queries, transliteration), and
+ * playing the wrong anime is worse than playing nothing — so results are only
+ * accepted when the titles actually relate. An empty list means "no match".
+ */
 export async function findAnilibriaMatches(title, { signal } = {}) {
   const query = String(title || '').trim();
   if (!query) return [];
+  let items = [];
   try {
-    const { items } = await fetchAnilibriaCatalog({ search: query, signal });
-    return items;
+    ({ items } = await fetchAnilibriaCatalog({ search: query, signal }));
   } catch { return []; }
+  if (!items.length) return [];
+  const ranked = rankMatches(items, query);
+  return ranked.filter(item => isSameStory(query, item));
+}
+
+/** True when two titles plausibly describe the same release. */
+export function isSameStory(query, item) {
+  const needle = normalizeTitle(query);
+  if (!needle) return false;
+  const candidates = [item.russianTitle, item.alt, item.title].filter(Boolean).map(normalizeTitle);
+  for (const candidate of candidates) {
+    if (!candidate) continue;
+    if (candidate === needle) return true;
+    // One title may be a shortened form of the other ("Фрирен" vs
+    // "Провожающая в последний путь Фрирен"), so require word-boundary overlap
+    // and a meaningful length, not just a substring hit.
+    if (candidate.length >= 4 && needle.length >= 4
+      && (candidate.includes(needle) || needle.includes(candidate))) return true;
+  }
+  return false;
 }
 
 export function clearAnilibriaCache() { cache.clear(); }

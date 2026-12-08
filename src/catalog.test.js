@@ -108,7 +108,7 @@ test('keeps the catalogue alive when AniList is blocked but AniLibria answers', 
   assert.match(result.warning, /AniList/);
 });
 
-test('merges AniLibria playback data into an AniList card with the same MAL id', async t => {
+test('merges AniLibria playback data into an AniList card with the same title', async t => {
   const { clearAnilibriaCache } = await import('./anilibria.js');
   clearAnilibriaCache();
   const originalFetch = globalThis.fetch;
@@ -117,7 +117,7 @@ test('merges AniLibria playback data into an AniList card with the same MAL id',
     const href = String(url);
     if (href.includes('graphql.anilist.co')) return response({ data: { Page: { pageInfo: { hasNextPage: false }, media: [anilistItem()] } } });
     if (href.includes('anilibria')) return response({ data: [{
-      id: 9000, name: { main: 'Русское название', english: 'Example title' }, year: 2024, type: { value: 'TV' },
+      id: 9000, name: { main: 'Example title', english: 'Example' }, year: 2024, type: { value: 'TV' },
       poster: { src: '/p.jpg' }, genres: [], members: [], description: 'desc',
       episodes: [{ id: 'e1', ordinal: 1, hls_720: 'https://cache.libria.fun/v/720/a.m3u8' }],
     }] });
@@ -127,7 +127,7 @@ test('merges AniLibria playback data into an AniList card with the same MAL id',
   const item = result.items.find(entry => entry.malId === 77);
   assert.equal(item.source, 'AniList');
   assert.equal(item.anilibriaId, 9000);
-  assert.equal(item.russianTitle, 'Русское название');
+  assert.equal(item.russianTitle, 'Example title');
   assert.equal(item.episodeList.length, 1);
   assert.ok(item.sources.includes('AniLibria'));
 });
@@ -142,14 +142,68 @@ test('uses Kitsu public catalog data when it has an entry not returned by the ot
     if(href.includes('kitsu.io')) return response({data:[{id:'1555',type:'anime',attributes:{canonicalTitle:'Naruto Shippuden',titles:{en:'Naruto: Shippuden'},posterImage:{large:'https://img.example/kitsu.jpg'},averageRating:'84.07',episodeCount:500,userCount:210000,nsfw:false,youtubeVideoId:'1dy2zPPrKD0',slug:'naruto-shippuden'},relationships:{streamingLinks:{links:{related:'https://kitsu.io/api/edge/anime/1555/streaming-links'}}}}],included:[{id:'44',type:'mappings',attributes:{externalSite:'myanimelist/anime',externalId:'1735'}}],links:{next:null}});
     throw new Error(`Unexpected URL ${href}`);
   };
+  const { clearAnilibriaCache } = await import('./anilibria.js');
+  clearAnilibriaCache();
   const result=await searchCatalog({filter:'Аниме',page:1});
   const live=result.items.filter(item=>!item.shelf);
   assert.equal(live.length,1);
   assert.equal(live[0].source,'Kitsu');
-  // the single metadata card also receives the AniLibria playback source
-  assert.deepEqual(live[0].sources,['Kitsu','AniLibria']);
+  // AniLibria is unreachable here and must not be glued onto an unrelated card
+  assert.deepEqual(live[0].sources,['Kitsu']);
+  assert.equal(live[0].anilibriaId,undefined);
   assert.equal(live[0].malId,1735);
   assert.equal(live[0].streamingUrl,'https://kitsu.io/api/edge/anime/1555/streaming-links');
+});
+
+test('never attaches an AniLibria release to a card about another anime', async t => {
+  const { clearAnilibriaCache } = await import('./anilibria.js');
+  clearAnilibriaCache();
+  const originalFetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = originalFetch; });
+  const GOBLIN = {
+    id: 10338, name: { main: 'Я перевоплотился в гоблина, вопросы есть?' }, year: 2026, type: { value: 'TV' },
+    poster: { src: '/p.jpg' }, genres: [], members: [], description: 'desc',
+    episodes: [{ id: 'e1', ordinal: 1, hls_720: 'https://cache.libria.fun/v/720/a.m3u8' }],
+  };
+  globalThis.fetch = async url => {
+    const href = String(url);
+    if (href.includes('graphql.anilist.co')) return response({ data: { Page: { pageInfo: { hasNextPage: false }, media: [anilistItem({ id: 21, idMal: 21 })] } } });
+    if (href.includes('api.jikan.moe')) return response({ data: [], pagination: { has_next_page: false } });
+    if (href.includes('anilibria')) return response({ data: [GOBLIN] });
+    return response({ data: [], included: [], links: {} });
+  };
+  const result = await searchCatalog({ filter: 'Аниме', page: 1 });
+  const card = result.items.find(entry => entry.malId === 21);
+  assert.equal(card.anilibriaId, undefined);
+  assert.equal(card.playable, undefined);
+  assert.deepEqual(card.episodeList, undefined);
+  assert.ok(!card.sources.includes('AniLibria'));
+});
+
+test('a search keeps the AniLibria result playable instead of dropping it', async t => {
+  const { clearAnilibriaCache } = await import('./anilibria.js');
+  clearAnilibriaCache();
+  const originalFetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = originalFetch; });
+  const GOBLIN = {
+    id: 10338, name: { main: 'Я перевоплотился в гоблина, вопросы есть?' }, year: 2026, type: { value: 'TV' },
+    poster: { src: '/p.jpg' }, genres: [], members: [], description: 'desc',
+    episodes: [{ id: 'e1', ordinal: 1, hls_720: 'https://cache.libria.fun/v/720/a.m3u8' }],
+  };
+  globalThis.fetch = async url => {
+    const href = String(url);
+    if (href.includes('graphql.anilist.co')) return response({ data: { Page: { pageInfo: { hasNextPage: false }, media: [] } } });
+    if (href.includes('api.jikan.moe')) return response({ data: [], pagination: { has_next_page: false } });
+    if (href.includes('/app/search/releases')) return response([GOBLIN]);
+    if (href.includes('anilibria')) return response([]);
+    return response({ data: [], included: [], links: {} });
+  };
+  const result = await searchCatalog({ query: 'гоблин', filter: 'Аниме', page: 1 });
+  const card = result.items.find(entry => entry.anilibriaId === 10338);
+  assert.ok(card, 'the matching AniLibria release must stay in the results');
+  assert.equal(card.playable, true);
+  assert.equal(card.episodeList.length, 1);
+  assert.equal(card.episodeList[0].hls, 'https://cache.libria.fun/v/720/a.m3u8');
 });
 
 test('resolves official provider links and normalizes them to HTTPS', async t => {

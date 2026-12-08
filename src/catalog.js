@@ -1,6 +1,6 @@
 import { Capacitor, CapacitorHttp } from '@capacitor/core';
 import { vkEmbed } from './media-links.js';
-import { fetchAnilibriaCatalog } from './anilibria.js';
+import { fetchAnilibriaCatalog, isSameStory } from './anilibria.js';
 import { withDeadline } from './http.js';
 import { offlineShelf, findSeed } from './offline-shelf.js';
 import { mergeCatalogue } from './rust-core.js';
@@ -365,12 +365,12 @@ export async function searchCatalog({query='',filter='Все',adult=false,page=1
     // the same title across sources).
     // Match on MAL id, shared title, or — for AniLibria entries that carry no
     // MAL id — on the Russian title of an already-known card.
+    // AniLibria releases are attached ONLY to a card that tells the same story.
+    // The old fallback ("the only card without playback data") is what made
+    // every poster open «Я перевоплотился в гоблина»: the single AniLibria
+    // release was glued onto whichever card happened to come first.
     const match=item.mediaType==='VIDEO'?null:(item.malId&&byMalId.get(item.malId))||byTitle.get(`${item.mediaType}:${item.titleKey}`)||(item.anilibriaId?byTitle.get(`Аниме:${normalizeTitle(item.russianTitle||'')}`):null)
-      ||(item.anilibriaId?items.find(existing=>existing.russianTitle&&normalizeTitle(existing.russianTitle)===normalizeTitle(item.russianTitle)):null)
-      // AniLibria often has no MAL id on the release, so a single missing
-      // metadata card is the only plausible home for it. Attach it there
-      // instead of dropping playable episodes on the floor.
-      ||(item.anilibriaId&&!item.malId&&items.filter(existing=>existing.mediaType==='ANIME'&&!existing.anilibriaId).length===1?items.find(existing=>existing.mediaType==='ANIME'&&!existing.anilibriaId):null);
+      ||(item.anilibriaId?items.find(existing=>existing.mediaType!=='VIDEO'&&isSameStory(item.russianTitle||item.title,existing)):null);
     if(match){
       match.sources=[...new Set([...(match.sources||[]),...(item.sources||[])])];
       match.streamingUrl ||= item.streamingUrl;
@@ -397,9 +397,10 @@ export async function searchCatalog({query='',filter='Все',adult=false,page=1
       if(item.malId)byMalId.set(item.malId,match);
       continue;
     }
-    // An AniLibria entry becomes its own card only when nothing else is known
-    // about the title (e.g. AniList is blocked); otherwise it just enriches.
-    if(item.anilibriaId&&otherMetadataAvailable)continue;
+    // An AniLibria entry becomes its own card when it could not enrich an
+    // existing one — including during a search, where it is exactly the result
+    // the user asked for and the only card that can actually play.
+    if(item.anilibriaId&&otherMetadataAvailable&&!String(query||'').trim())continue;
     items.push(item);
     if(item.malId)byMalId.set(item.malId,item);
     byTitle.set(`${item.mediaType}:${item.titleKey}`,item);
