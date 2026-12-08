@@ -205,3 +205,25 @@ if (catalogShape?.ok) {
 report.results.push(...shape);
 await writeFile(`${OUT}/report.json`, `${JSON.stringify(report, null, 2)}\n`);
 console.log('shape pass:', shape.map(x => `${x.name}=${x.status}`).join(' '));
+
+// --- Fourth pass: exact episode/HLS field names + CDN CORS -------------------
+if (typeof releaseId === 'number') {
+  const detail = await probe('v1.releaseDetail', `https://anilibria.top/api/v1/anime/releases/${releaseId}`);
+  const raw = await probe('v1.releaseDetailRaw', `https://anilibria.top/api/v1/anime/releases/${releaseId}`);
+  // Rebuild without sampling: keep full episode objects for field discovery.
+  const firstEpisode = raw.body?.episodes?.[0] || null;
+  report.episodeFields = firstEpisode ? Object.keys(firstEpisode) : null;
+  report.episodeSample = firstEpisode;
+  report.playerField = raw.body?.player || null;
+  const hlsValue = firstEpisode?.hls_1080 || firstEpisode?.hls_720 || firstEpisode?.hls_480 || firstEpisode?.hls_fullhd;
+  if (hlsValue) {
+    report.hlsUrl = hlsValue;
+    report.results.push(await probe('v1.hlsManifest', hlsValue, { expect: 'text' }));
+  }
+  // CORS on the media host matters for hls.js in a plain browser.
+  report.results.push(await probe('v1.mediaHostCors', 'https://cache.libria.fun/', { expect: 'text' }));
+  report.results.push(detail);
+  await writeFile(`${OUT}/report.json`, `${JSON.stringify(report, null, 2)}\n`);
+  console.log('fields:', (report.episodeFields || []).join(','));
+  console.log('hls:', report.hlsUrl);
+}
