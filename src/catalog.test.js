@@ -93,11 +93,10 @@ test('keeps the catalogue alive when AniList is blocked but AniLibria answers', 
   t.after(() => { globalThis.fetch = originalFetch; });
   globalThis.fetch = async url => {
     const href = String(url);
-    if (href.includes('anilibria')) return response({ list: [{
-      id: 9000, names: { ru: 'Фрирен', en: 'Frieren' }, year: 2023, type: { episodes: 28 },
-      posters: { original: { url: 'https://anilibria.tv/p.jpg' } }, genres: [], members: [],
-      description: 'desc', episodes: [{ id: 'e1', episode: 1, name: 'Серия 1', hls: { hd: '/v/720/a.m3u8' } }],
-      player: { host: 'cache.libria.fun' },
+    if (href.includes('anilibria')) return response({ data: [{
+      id: 9000, name: { main: 'Фрирен', english: 'Frieren' }, year: 2023, type: { value: 'TV' },
+      poster: { src: '/p.jpg' }, genres: [], members: [], description: 'desc',
+      episodes: [{ id: 'e1', ordinal: 1, name: 'Серия 1', hls_720: 'https://cache.libria.fun/v/720/a.m3u8' }],
     }] });
     throw new Error('Failed to fetch');
   };
@@ -117,11 +116,10 @@ test('merges AniLibria playback data into an AniList card with the same MAL id',
   globalThis.fetch = async url => {
     const href = String(url);
     if (href.includes('graphql.anilist.co')) return response({ data: { Page: { pageInfo: { hasNextPage: false }, media: [anilistItem()] } } });
-    if (href.includes('anilibria')) return response({ list: [{
-      id: 9000, names: { ru: 'Русское название', en: 'Example title' }, year: 2024, type: { episodes: 12 },
-      posters: { original: { url: 'https://anilibria.tv/p.jpg' } }, genres: [], members: [], description: 'desc',
-      remote_ids: { myanimelist_id: 77 }, episodes: [{ id: 'e1', episode: 1, hls: { hd: '/v/720/a.m3u8' } }],
-      player: { host: 'cache.libria.fun' },
+    if (href.includes('anilibria')) return response({ data: [{
+      id: 9000, name: { main: 'Русское название', english: 'Example title' }, year: 2024, type: { value: 'TV' },
+      poster: { src: '/p.jpg' }, genres: [], members: [], description: 'desc',
+      episodes: [{ id: 'e1', ordinal: 1, hls_720: 'https://cache.libria.fun/v/720/a.m3u8' }],
     }] });
     return response({ data: [], included: [], links: {}, pagination: { has_next_page: false } });
   };
@@ -148,7 +146,8 @@ test('uses Kitsu public catalog data when it has an entry not returned by the ot
   const live=result.items.filter(item=>!item.shelf);
   assert.equal(live.length,1);
   assert.equal(live[0].source,'Kitsu');
-  assert.deepEqual(live[0].sources,['Kitsu']);
+  // the single metadata card also receives the AniLibria playback source
+  assert.deepEqual(live[0].sources,['Kitsu','AniLibria']);
   assert.equal(live[0].malId,1735);
   assert.equal(live[0].streamingUrl,'https://kitsu.io/api/edge/anime/1555/streaming-links');
 });

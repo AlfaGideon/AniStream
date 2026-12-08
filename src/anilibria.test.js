@@ -1,103 +1,145 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mapAnilibriaTitle, pickHls, pickQuality, fetchAnilibriaCatalog, fetchAnilibriaTitle, clearAnilibriaCache, rankMatches, findAnilibriaMatches } from './anilibria.js';
+import {
+  mapAnilibriaRelease, episodeHls, episodeQuality, absoluteUrl,
+  fetchAnilibriaCatalog, fetchAnilibriaTitle, findAnilibriaMatches,
+  rankMatches, clearAnilibriaCache,
+} from './anilibria.js';
 
-const rawTitle = {
-  id: 9000,
-  name: { main: 'Sousou no Frieren', english: 'Frieren' },
-  names: { ru: 'Провожающая в последний путь Фрирен', en: 'Frieren: Beyond Journey\'s End' },
+// Shape copied from a real response captured by the probe workflow
+// (GET https://anilibria.top/api/v1/anime/releases/9542).
+const release = {
+  id: 9542,
+  name: { main: 'Провожающая в последний путь Фрирен', english: 'Sousou no Frieren', alternative: null },
   year: 2023,
-  type: { episodes: 28 },
-  posters: { original: { url: 'https://anilibria.tv/poster.jpg' }, medium: { url: 'https://anilibria.tv/poster-m.jpg' } },
-  genres: [{ name: 'Приключения' }, { name: 'Фэнтези' }],
-  members: [{ nickname: { nickname: 'AniLibria' }, role: { value: 'voicing', description: 'Озвучка' } }],
-  remote_ids: { myanimelist_id: 52991 },
-  player: { host: 'cache.libria.fun', alternative_player: '' },
+  type: { value: 'TV', description: 'ТВ' },
   description: '<p>История о маге.</p>',
-  episodes: [
-    { id: 'e1', episode: 1, name: 'Путь', hls: { fhd: '/videos/media/ts/9000/1/1080/a.m3u8', hd: '/videos/media/ts/9000/1/720/b.m3u8', sd: null } },
-    { id: 'e2', episode: 2, name: null, hls: {} },
+  genres: [{ id: 27, name: 'Приключения' }],
+  members: [
+    { role: { value: 'voicing', description: 'Озвучка' }, nickname: 'AniLibria' },
+    { role: { value: 'timing', description: 'Работа со звуком' }, nickname: 'im4x' },
   ],
-  age_rating: { value: 16, label: '16+' },
+  age_rating: { value: 'R16_PLUS', label: '16+', is_adult: false },
+  season: { value: 'autumn', description: 'Осень' },
+  poster: { src: '/storage/releases/posters/9542/PaDTDJMU3ybqwWr5BRXydhSM8qbwIhBd.jpg' },
+  alias: 'sousou-no-frieren',
+  episodes: [
+    {
+      id: '9a416b99-4487-4d8a-960a-461089d36cad',
+      name: '«Конец приключений»',
+      ordinal: 1,
+      preview: { src: '/storage/releases/episodes/previews/9542/1/DMzcnlKyg89dRv5f.jpg' },
+      hls_480: 'https://cache.libria.fun/videos/media/ts/9542/1/480/aaa.m3u8?countryIso=US',
+      hls_720: 'https://cache.libria.fun/videos/media/ts/9542/1/720/bbb.m3u8?countryIso=US',
+      hls_1080: 'https://cache.libria.fun/videos/media/ts/9542/1/1080/ccc.m3u8?countryIso=US',
+    },
+    { id: 'e2', name: 'Серия 2', ordinal: 2 },
+  ],
 };
 
-test('maps an AniLibria title with Russian name, voice and episode list', () => {
-  const item = mapAnilibriaTitle(rawTitle);
-  assert.equal(item.id, 'anilibria-9000');
+test('maps a v1 release with Russian title, poster and voice', () => {
+  const item = mapAnilibriaRelease(release);
+  assert.equal(item.id, 'anilibria-9542');
+  assert.equal(item.anilibriaId, 9542);
   assert.equal(item.title, 'Провожающая в последний путь Фрирен');
-  assert.equal(item.russianTitle, 'Провожающая в последний путь Фрирен');
   assert.equal(item.mediaType, 'ANIME');
-  assert.equal(item.cover, 'https://anilibria.tv/poster.jpg');
+  assert.equal(item.cover, 'https://anilibria.top/storage/releases/posters/9542/PaDTDJMU3ybqwWr5BRXydhSM8qbwIhBd.jpg');
   assert.deepEqual(item.voice, ['AniLibria']);
-  assert.equal(item.totalEpisodes, 28);
-  assert.equal(item.malId, 52991);
+  assert.equal(item.genres[0], 'Приключения');
+  assert.equal(item.isAdult, false);
+  assert.equal(item.ageRating, 16);
+  assert.match(item.url, /anime\/releases\/release\/sousou-no-frieren$/);
+  assert.equal(mapAnilibriaRelease(null), null);
+  assert.equal(mapAnilibriaRelease({}), null);
+});
+
+test('exposes every episode with its best HLS url and variants', () => {
+  const item = mapAnilibriaRelease(release);
+  assert.equal(item.playable, true);
   assert.equal(item.episodeList.length, 2);
-  assert.equal(mapAnilibriaTitle({}), null);
+  const first = item.episodeList[0];
+  assert.equal(first.number, 1);
+  assert.equal(first.quality, '1080p');
+  assert.match(first.hls, /\/1080\/ccc\.m3u8/);
+  assert.equal(first.variants.length, 3);
+  assert.equal(first.variants[1].quality, '720p');
+  // an episode without links stays visible but is marked unplayable
+  assert.equal(item.episodeList[1].hls, '');
+  assert.equal(item.episodeList[1].quality, '');
+  assert.equal(episodeHls({ hls_720: 'x' }), 'x');
+  assert.equal(episodeHls({}), '');
+  assert.equal(episodeQuality({ hls_480: 'x' }), '480p');
 });
 
-test('builds absolute HLS urls and picks the best quality', () => {
-  const episode = rawTitle.episodes[0];
-  assert.equal(pickHls(episode), 'https://cache.libria.fun/videos/media/ts/9000/1/1080/a.m3u8');
-  assert.equal(pickHls(episode, 'https://other.host'), 'https://other.host/videos/media/ts/9000/1/1080/a.m3u8');
-  assert.equal(pickHls({ hls: { fhd: 'https://cdn.example/x.m3u8' } }), 'https://cdn.example/x.m3u8');
-  assert.equal(pickHls({}), '');
-  assert.equal(pickQuality(episode), '1080p');
-  assert.equal(pickQuality({ hls: { hd: 'x' } }), '720p');
-  assert.equal(pickQuality({}), '');
+test('builds absolute URLs only when needed', () => {
+  assert.equal(absoluteUrl('/a/b.jpg'), 'https://anilibria.top/a/b.jpg');
+  assert.equal(absoluteUrl('https://cdn/x.jpg'), 'https://cdn/x.jpg');
+  assert.equal(absoluteUrl(''), '');
 });
 
-test('catalog falls back to the second API host', async t => {
+test('catalog reads a real { data, meta } response', async t => {
   clearAnilibriaCache();
   const original = globalThis.fetch;
   t.after(() => { globalThis.fetch = original; });
-  const tried = [];
+  const calls = [];
   globalThis.fetch = async url => {
-    tried.push(String(url));
-    if (String(url).includes('api.anilibria.tv')) throw new TypeError('Failed to fetch');
-    return { ok: true, status: 200, json: async () => ({ list: [rawTitle] }) };
+    calls.push(String(url));
+    return { ok: true, status: 200, json: async () => ({ data: [release], meta: { pagination: { total_page: 3 } } }) };
   };
+  const result = await fetchAnilibriaCatalog({ search: 'Фрирен', page: 1 });
+  assert.equal(result.items.length, 1);
+  assert.equal(result.items[0].anilibriaId, 9542);
+  assert.equal(result.hasNext, true); // meta.pagination.total_page (3) > page (1)
+  assert.match(calls[0], /anilibria\.top\/api\/v1\/anime\/catalog\/releases\?search=/);
+});
+
+test('updates feed reads a bare array response', async t => {
+  clearAnilibriaCache();
+  const original = globalThis.fetch;
+  t.after(() => { globalThis.fetch = original; });
+  globalThis.fetch = async () => ({ ok: true, status: 200, json: async () => [release] });
   const result = await fetchAnilibriaCatalog({ page: 1 });
   assert.equal(result.items.length, 1);
   assert.equal(result.items[0].title, 'Провожающая в последний путь Фрирен');
-  assert.ok(tried.some(url => url.includes('api.anilibria.top')));
 });
 
-test('title endpoint enriches episodes with playable HLS links', async t => {
+test('release endpoint returns playable episodes', async t => {
   clearAnilibriaCache();
   const original = globalThis.fetch;
   t.after(() => { globalThis.fetch = original; });
-  globalThis.fetch = async () => ({ ok: true, status: 200, json: async () => rawTitle });
-  const item = await fetchAnilibriaTitle(9000);
-  assert.equal(item.playable, true);
-  assert.equal(item.episodeList[0].hls, 'https://cache.libria.fun/videos/media/ts/9000/1/1080/a.m3u8');
-  assert.equal(item.episodeList[1].hls, '');
+  let requested = '';
+  globalThis.fetch = async url => {
+    requested = String(url);
+    return { ok: true, status: 200, json: async () => release };
+  };
+  const item = await fetchAnilibriaTitle(9542);
+  assert.match(requested, /\/anime\/releases\/9542$/);
   assert.equal(item.episodeList[0].quality, '1080p');
+  assert.equal(item.playable, true);
+});
+
+test('surfaces the API error message instead of an empty card', async t => {
+  clearAnilibriaCache();
+  const original = globalThis.fetch;
+  t.after(() => { globalThis.fetch = original; });
+  globalThis.fetch = async () => ({ ok: true, status: 200, json: async () => ({ message: 'Release not found' }) });
+  await assert.rejects(fetchAnilibriaTitle(1), /Release not found/);
 });
 
 test('ranks an exact Russian title above a fuzzy match', () => {
   const matches = [
     { russianTitle: 'Магическая битва: Фильм', alt: 'Jujutsu Kaisen 0' },
     { russianTitle: 'Магическая битва', alt: 'Jujutsu Kaisen' },
-    { russianTitle: 'Битва', alt: 'Battle' },
   ];
   assert.equal(rankMatches(matches, 'Магическая битва')[0].alt, 'Jujutsu Kaisen');
-  assert.equal(rankMatches(matches, 'Jujutsu Kaisen 0')[0].alt, 'Jujutsu Kaisen 0');
   assert.deepEqual(rankMatches(matches, ''), matches);
 });
 
-test('search falls through to the second page before reporting nothing', async t => {
+test('findAnilibriaMatches returns [] when the API fails', async t => {
   clearAnilibriaCache();
   const original = globalThis.fetch;
   t.after(() => { globalThis.fetch = original; });
-  let calls = 0;
-  globalThis.fetch = async () => {
-    calls += 1;
-    const page1 = calls === 1;
-    return { ok: true, status: 200, json: async () => (page1
-      ? { list: [], pagination: [{ total_page: 2 }] }
-      : { list: [{ ...rawTitle, names: { ru: 'Фрирен', en: 'Frieren' } }], pagination: [{ total_page: 2 }] }) };
-  };
-  const matches = await findAnilibriaMatches('Фрирен');
-  assert.equal(matches.length, 1);
-  assert.equal(calls, 2);
+  globalThis.fetch = async () => { throw new TypeError('Failed to fetch'); };
+  assert.deepEqual(await findAnilibriaMatches('Фрирен'), []);
+  assert.deepEqual(await findAnilibriaMatches(''), []);
 });

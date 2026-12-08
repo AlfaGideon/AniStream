@@ -362,7 +362,14 @@ export async function searchCatalog({query='',filter='Все',adult=false,page=1
     // AniLibria entries carry playback data, so they are merged into an
     // existing card but never become the card itself (that would duplicate
     // the same title across sources).
-    const match=item.mediaType==='VIDEO'?null:(item.malId&&byMalId.get(item.malId))||byTitle.get(`${item.mediaType}:${item.titleKey}`)||(item.anilibriaId?byTitle.get(`Аниме:${normalizeTitle(item.russianTitle||'')}`):null);
+    // Match on MAL id, shared title, or — for AniLibria entries that carry no
+    // MAL id — on the Russian title of an already-known card.
+    const match=item.mediaType==='VIDEO'?null:(item.malId&&byMalId.get(item.malId))||byTitle.get(`${item.mediaType}:${item.titleKey}`)||(item.anilibriaId?byTitle.get(`Аниме:${normalizeTitle(item.russianTitle||'')}`):null)
+      ||(item.anilibriaId?items.find(existing=>existing.russianTitle&&normalizeTitle(existing.russianTitle)===normalizeTitle(item.russianTitle)):null)
+      // AniLibria often has no MAL id on the release, so a single missing
+      // metadata card is the only plausible home for it. Attach it there
+      // instead of dropping playable episodes on the floor.
+      ||(item.anilibriaId&&!item.malId&&items.filter(existing=>existing.mediaType==='ANIME'&&!existing.anilibriaId).length===1?items.find(existing=>existing.mediaType==='ANIME'&&!existing.anilibriaId):null);
     if(match){
       match.sources=[...new Set([...(match.sources||[]),...(item.sources||[])])];
       match.streamingUrl ||= item.streamingUrl;

@@ -1,15 +1,26 @@
-// AniLibria: Russian-dubbed anime with direct HLS links.
+// AniLibria client — live API (anilibria.top/api/v1).
 //
-// Unlike the metadata catalogues, AniLibria actually hosts video, and its API
-// returns .m3u8 URLs per episode. Those play *inside* the app through hls.js,
-// so the user never leaves to an external site. The API is reachable from
-// Russia (unlike AniList), which also makes it a resilient catalog source.
+// The old api.anilibria.tv/v3 is retired and answers 410 Gone, so the previous
+// client never worked in the field. This one was written against real responses
+// captured from a GitHub Actions runner (see .github/workflows/probe-upstream.yml).
+//
+// Verified shapes:
+//   GET /anime/releases/latest?limit=N            -> Release[]
+//   GET /anime/catalog/releases?search=&limit=    -> { data: Release[], meta }
+//   GET /anime/releases/{id}                      -> Release + episodes[]
+//   episode: { id, name, ordinal, preview, hls_480, hls_720, hls_1080 }
+//   poster:  { src, preview, thumbnail }          (relative to https://anilibria.top)
+//   members: [{ role: { value, description }, nickname, user }]
+//
+// The API sends `access-control-allow-origin` for the app origin and the CDN
+// manifest answers with `*`, so fetching works in a browser as well as in the
+// Android WebView (where CapacitorHttp is used anyway).
 
 import { requestJson, firstWorking } from './http.js';
 
+const SITE = 'https://anilibria.top';
 const API_BASES = [
-  'https://api.anilibria.tv/v3',
-  'https://api.anilibria.top/api/v1',
+  'https://anilibria.top/api/v1',
 ];
 const PAGE_SIZE = 18;
 const CACHE_TTL = 5 * 60 * 1000;
@@ -20,45 +31,161 @@ const clean = value => String(value || '')
   .replace(/&amp;/g, '&').replace(/&#039;/g, "'").replace(/&quot;/g, '"')
   .replace(/\s+/g, ' ').trim();
 
-function cached(key, run) {
+/** Turn a relative AniLibria path into an absolute URL. */
+export function absoluteUrl(value, base = SITE) {
+  const path = String(value || '').trim();
+  if (!path) return '';
+  if (/^https?:\/\//i.test(path)) return path;
+  return `${base.replace(/\/$/, '')}/${path.replace(/^\//, '')}`;
+}
+
+function cachedNonEmpty(key, run) {
   const hit = cache.get(key);
   if (hit && hit.expires > Date.now()) return hit.value;
   const value = run();
-  // Never cache an empty catalogue page: it usually means a transient
-  // failure or a CORS block, and caching it would keep the UI empty.
-  cache.set(key, { value, expires: Date.now() + CACHE_TTL });
+  // Never cache an empty page: a transient block must not keep the UI empty.
+  Promise.resolve(value).then(result => {
+    const empty = result && Array.isArray(result.items) && !result.items.length;
+    if (!empty) cache.set(key, { value, expires: Date.now() + CACHE_TTL });
+  }).catch(() => {});
   return value;
 }
 
-async function cachedNonEmpty(key, run) {
-  const hit = cache.get(key);
-  if (hit && hit.expires > Date.now()) return hit.value;
-  const value = await run();
-  if (value && (Array.isArray(value.items) ? value.items.length : true)) {
-    cache.set(key, { value, expires: Date.now() + CACHE_TTL });
-  }
-  return value;
-}
-
-/** Pick the best available HLS quality and return an absolute URL. */
-export function pickHls(episode, host = 'cache.libria.fun') {
-  const hls = episode?.hls || {};
-  const path = hls.fhd || hls.hd || hls.sd || '';
-  if (!path) return '';
-  if (/^https?:\/\//i.test(path)) return path;
-  const base = String(host || 'cache.libria.fun').replace(/^https?:\/\//, '').replace(/\/$/, '');
-  return `https://${base}${path.startsWith('/') ? '' : '/'}${path}`;
-}
-
-export function pickQuality(episode) {
-  const hls = episode?.hls || {};
-  if (hls.fhd) return '1080p';
-  if (hls.hd) return '720p';
-  if (hls.sd) return '480p';
+/** Ordered episode qualities actually present on an episode. */
+export function episodeQuality(episode) {
+  if (episode?.hls_1080) return '1080p';
+  if (episode?.hls_720) return '720p';
+  if (episode?.hls_480) return '480p';
   return '';
 }
 
-/** Ranks AniLibria search results against the requested title. */
+/** Best playable HLS URL of an episode (or '' when there is none). */
+export function episodeHls(episode) {
+  return String(episode?.hls_1080 || episode?.hls_720 || episode?.hls_480 || '');
+}
+
+/** Normalize one v1 release into the app's catalogue card shape. */
+export function mapAnilibriaRelease(release) {
+  if (!release || release.id === undefined || release.id === null) return null;
+  const russian = clean(release.name?.main);
+  const english = clean(release.name?.english) || russian;
+  const title = russian || english || 'Без названия';
+  const episodes = Array.isArray(release.episodes) ? release.episodes : [];
+  const poster = absoluteUrl(release.poster?.src || release.poster?.preview);
+  const genres = (Array.isArray(release.genres) ? release.genres : []).map(genre => clean(genre?.name)).filter(Boolean);
+  const voice = (Array.isArray(release.members) ? release.members : [])
+    .filter(member => /voic|озвуч/i.test(`${member?.role?.value || ''} ${member?.role?.description || ''}`))
+    .map(member => clean(member?.nickname))
+    .filter(Boolean);
+  const totalEpisodes = Number(release.episodes_total) || episodes.length || 0;
+  const isAdult = Boolean(release.age_rating?.is_adult);
+  return {
+    id: `anilibria-${release.id}`,
+    anilibriaId: Number(release.id),
+    anilistId: null,
+    malId: Number(release.remote_ids?.myanimelist_id) || null,
+    kitsuId: null,
+    title,
+    alt: english,
+    russianTitle: russian,
+    type: 'Аниме',
+    mediaType: 'ANIME',
+    format: mapFormat(release.type),
+    year: String(release.year || '—'),
+    rating: release.age_rating?.label ? String(release.age_rating.label) : '—',
+    episodes: totalEpisodes ? `${totalEpisodes} серий` : '—',
+    totalEpisodes,
+    genres,
+    label: 'АНИМЕ · ANILIBRIA',
+    cover: poster,
+    banner: '',
+    description: clean(release.description).slice(0, 900) || 'Описание пока не добавлено.',
+    url: release.alias ? `${SITE}/anime/releases/release/${release.alias}` : `${SITE}/anime/releases/release/${release.id}`,
+    source: 'AniLibria',
+    sources: ['AniLibria'],
+    isAdult,
+    trailer: null,
+    relations: [],
+    popularity: Number(release.year || 0) * 10 + totalEpisodes,
+    titleKey: title.toLowerCase(),
+    playable: episodes.some(episode => Boolean(episodeHls(episode))),
+    episodeList: episodes.map((episode, index) => ({
+      number: Number(episode.ordinal) || index + 1,
+      title: clean(episode.name) || `Серия ${Number(episode.ordinal) || index + 1}`,
+      hls: episodeHls(episode),
+      quality: episodeQuality(episode),
+      episodeId: String(episode.id || ''),
+      preview: absoluteUrl(episode.preview?.src || episode.preview?.preview),
+      // alternate qualities for a manual switch in the player
+      variants: [
+        { quality: '1080p', url: String(episode.hls_1080 || '') },
+        { quality: '720p', url: String(episode.hls_720 || '') },
+        { quality: '480p', url: String(episode.hls_480 || '') },
+      ].filter(variant => variant.url),
+    })),
+    voice: [...new Set(voice)].slice(0, 4),
+    ageRating: Number(String(release.age_rating?.label || '').replace(/\D/g, '')) || 0,
+  };
+}
+
+function mapFormat(type) {
+  const value = String(type?.value || '').toUpperCase();
+  if (value === 'TV') return 'TV';
+  if (value === 'MOVIE' || value === 'FILM') return 'MOVIE';
+  if (value === 'OVA' || value === 'ONA' || value === 'SPECIAL') return value;
+  return 'TV';
+}
+
+async function call(path, params = {}, { signal } = {}) {
+  const query = new URLSearchParams();
+  for (const [key, value] of Object.entries(params)) {
+    if (value === undefined || value === null || value === '') continue;
+    query.set(key, String(value));
+  }
+  const suffix = query.toString() ? `?${query}` : '';
+  try {
+    const payload = await firstWorking(API_BASES, base => requestJson(`${base}${path}${suffix}`, { signal }));
+    // v1 wraps lists as { data, meta } and errors as { message }.
+    if (payload && typeof payload === 'object' && !Array.isArray(payload) && payload.message && !payload.data && !payload.id) {
+      throw new Error(String(payload.message));
+    }
+    return payload;
+  } catch (error) {
+    throw new Error(`AniLibria недоступна: ${error.message}`);
+  }
+}
+
+const asList = payload => (Array.isArray(payload) ? payload : (payload?.data || []));
+
+/** Latest releases ("обновления" feed). */
+export async function fetchAnilibriaCatalog({ page = 1, search = '', signal } = {}) {
+  const key = `catalog:${page}:${search.trim().toLowerCase()}`;
+  return cachedNonEmpty(key, async () => {
+    const payload = search.trim()
+      ? await call('/anime/catalog/releases', { search: search.trim(), limit: PAGE_SIZE, page }, { signal })
+      : await call('/anime/releases/latest', { limit: PAGE_SIZE }, { signal });
+    const list = asList(payload);
+    return {
+      items: list.map(mapAnilibriaRelease).filter(Boolean),
+      hasNext: Boolean(payload?.meta?.pagination?.total_page > page) || (Array.isArray(payload) && list.length >= PAGE_SIZE),
+    };
+  });
+}
+
+/** One release with its playable episode list. */
+export async function fetchAnilibriaTitle(id, { signal } = {}) {
+  const numeric = Number(id);
+  if (!Number.isFinite(numeric)) throw new Error('Некорректный id AniLibria');
+  const key = `title:${numeric}`;
+  return cachedNonEmpty(key, async () => {
+    const payload = await call(`/anime/releases/${numeric}`, {}, { signal });
+    const item = mapAnilibriaRelease(payload);
+    if (!item) throw new Error('Тайтл AniLibria не найден');
+    return item;
+  });
+}
+
+/** Ranks search results against the requested title. */
 export function rankMatches(matches, title) {
   const needle = String(title || '').trim().toLowerCase();
   if (!needle) return matches;
@@ -73,137 +200,14 @@ export function rankMatches(matches, title) {
   return [...matches].sort((a, b) => score(a) - score(b));
 }
 
-/** Normalize one AniLibria title into the app's catalogue item shape. */
-export function mapAnilibriaTitle(title) {
-  if (!title || !title.id) return null;
-  const names = title.names || {};
-  const russian = clean(names.ru) || clean(title.name?.main) || '';
-  const english = clean(names.en) || clean(names.original) || russian;
-  const name = russian || english || 'Без названия';
-  const episodes = Array.isArray(title.episodes) ? title.episodes : [];
-  const poster = title.posters?.original?.url || title.posters?.medium?.url || '';
-  const members = Array.isArray(title.members) ? title.members : [];
-  const voice = members
-    .filter(member => member?.role?.value === 'voicing' || /озвуч/i.test(member?.role?.description || ''))
-    .map(member => member?.nickname?.nickname)
-    .filter(Boolean)
-    .slice(0, 3);
-  const genres = (Array.isArray(title.genres) ? title.genres : []).map(genre => clean(genre?.name || genre)).filter(Boolean);
-  const totalEpisodes = Number(title.type?.episodes) || episodes.length || 0;
-  return {
-    id: `anilibria-${title.id}`,
-    anilibriaId: Number(title.id),
-    anilistId: null,
-    malId: Number(title.remote_ids?.myanimelist_id) || null,
-    title: name,
-    alt: english,
-    russianTitle: russian,
-    type: 'Аниме',
-    mediaType: 'ANIME',
-    format: 'TV',
-    year: String(title.year || '—'),
-    rating: title.age_rating?.label ? String(title.age_rating.label).replace('RARS', '') : '—',
-    episodes: totalEpisodes ? `${totalEpisodes} серий` : `${episodes.length} серий`,
-    totalEpisodes,
-    genres,
-    label: 'АНИМЕ · ANILIBRIA',
-    cover: poster,
-    banner: '',
-    description: clean(title.description).slice(0, 900) || 'Описание пока не добавлено.',
-    url: `https://anilibria.tv/release/${title.alias || title.id}.html`,
-    source: 'AniLibria',
-    sources: ['AniLibria'],
-    isAdult: false,
-    trailer: null,
-    relations: [],
-    popularity: Number(title.statistics?.rating?.average) || Number(title.fresh_at ? 1 : 0),
-    titleKey: name.toLowerCase(),
-    // in-app playback data
-    playable: episodes.length > 0,
-    episodeList: episodes.map((episode, index) => ({
-      number: Number(episode.episode) || index + 1,
-      title: clean(episode.name) || '',
-      hls: '',
-      episodeId: String(episode.id || ''),
-      preview: episode.preview?.src ? String(episode.preview.src) : '',
-    })),
-    voice,
-    externalPlayer: title.player?.alternative_player || '',
-    ageRating: Number(title.age_rating?.value) || 0,
-  };
-}
-
-async function call(path, params = {}, { signal } = {}) {
-  const query = new URLSearchParams();
-  for (const [key, value] of Object.entries(params)) {
-    if (value === undefined || value === null || value === '') continue;
-    query.set(key, String(value));
-  }
-  const suffix = query.toString() ? `?${query}` : '';
-  try {
-    const payload = await firstWorking(API_BASES, base => requestJson(`${base}${path}${suffix}`, { signal }));
-    return payload;
-  } catch (error) {
-    throw new Error(`AniLibria недоступна: ${error.message}`);
-  }
-}
-
-/** Popular / recently updated titles. */
-export async function fetchAnilibriaCatalog({ page = 1, search = '', signal } = {}) {
-  const limit = PAGE_SIZE;
-  const key = `catalog:${page}:${search.trim().toLowerCase()}`;
-  return cachedNonEmpty(key, async () => {
-    const payload = search.trim()
-      ? await call('/title/search', { search: search.trim(), limit, page }, { signal })
-      : await call('/title/updates', { limit, page }, { signal });
-    const list = Array.isArray(payload) ? payload : (payload?.list || payload?.data || []);
-    return {
-      items: list.map(mapAnilibriaTitle).filter(Boolean),
-      hasNext: Array.isArray(payload?.pagination)
-        // AniLibria returns pagination as an array of {total_page} entries.
-        ? payload.pagination.some(part => Number(part?.total_page) > page)
-        : Boolean(payload?.total_page > page) || list.length >= limit,
-    };
-  });
-}
-
-/** Full title with episodes (the search feed omits HLS links). */
-export async function fetchAnilibriaTitle(id, { signal } = {}) {
-  const key = `title:${id}`;
-  return cachedNonEmpty(key, async () => {
-    const payload = await call('/title', { id }, { signal });
-    const item = mapAnilibriaTitle(payload);
-    if (!item) throw new Error('Тайтл AniLibria не найден');
-    const host = payload?.player?.host || 'cache.libria.fun';
-    item.episodeList = (payload.episodes || []).map((episode, index) => ({
-      number: Number(episode.episode) || index + 1,
-      title: clean(episode.name) || `Серия ${episode.episode || index + 1}`,
-      hls: pickHls(episode, host),
-      quality: pickQuality(episode),
-      episodeId: String(episode.id || ''),
-      preview: episode.preview?.src ? String(episode.preview.src) : '',
-    }));
-    item.playable = item.episodeList.some(episode => episode.hls);
-    item.externalPlayer = payload?.player?.alternative_player || item.externalPlayer;
-    return item;
-  });
-}
-
-/** Search AniLibria by a title (used to find an in-app source for a catalog card). */
+/** Search AniLibria for a title (used to give a catalogue card a player). */
 export async function findAnilibriaMatches(title, { signal } = {}) {
   const query = String(title || '').trim();
   if (!query) return [];
   try {
-    const { items, hasNext } = await fetchAnilibriaCatalog({ search: query, signal });
-    if (items.length) return items;
-    // Nothing on page 1: the query may still exist further down or be spelled
-    // differently, so try a second page before giving up.
-    if (hasNext) {
-      const second = await fetchAnilibriaCatalog({ search: query, page: 2, signal });
-      if (second.items.length) return second.items;
-    }
-  } catch { /* fall through to an empty result */ }
-  return [];
+    const { items } = await fetchAnilibriaCatalog({ search: query, signal });
+    return items;
+  } catch { return []; }
 }
 
 export function clearAnilibriaCache() { cache.clear(); }
