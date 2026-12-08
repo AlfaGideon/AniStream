@@ -2,7 +2,6 @@ import './style.css';
 import { searchCatalog, findKitsuStreaming, SOURCE_DETAILS } from './catalog.js';
 import { APP_VERSION, APP_BUILD, checkForUpdate, installUpdate } from './app-update.js';
 import { youtubeEmbed, vkEmbed, rutubeEmbed, kodikEmbed, amediaEmbed } from './media-links.js';
-import { vkVideoSearchUrl } from './video-search.js';
 import { buildWatchPlan, nextEpisodeLabel } from './watch-links.js';
 import { fetchRussianTitles } from './localization.js';
 import { readProgress, writeProgress, upsertProgress, removeProgress, resumeLabel, progressPercent } from './progress.js';
@@ -177,13 +176,6 @@ function trailerUrl(item) {
   if (String(item.trailer.site).toLowerCase() === 'youtube') return `https://www.youtube-nocookie.com/embed/${encodeURIComponent(item.trailer.id)}`;
   if (String(item.trailer.site).toLowerCase() === 'dailymotion') return `https://www.dailymotion.com/embed/video/${encodeURIComponent(item.trailer.id)}`;
   return '';
-}
-function externalSources(item) {
-  const q=encodeURIComponent(item.title);
-  if (item.type==='Аниме' || item.mediaType==='ANIME') return [
-    ['Crunchyroll','https://www.crunchyroll.com/search?q='+q],['Netflix','https://www.netflix.com/search?q='+q],['YouTube','https://www.youtube.com/results?search_query='+encodeURIComponent(item.title+' official trailer')],
-  ];
-  return [['MANGA Plus','https://mangaplus.shueisha.co.jp/search'],['BOOK☆WALKER','https://global.bookwalker.jp/search/?q='+q],['VIZ','https://www.viz.com/search?search='+q]];
 }
 function renderModal() {
   const m=state.modal;
