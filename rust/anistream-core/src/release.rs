@@ -308,3 +308,52 @@ fn write_num(out: &mut Vec<u8>, value: u64) {
     let text = format_num(value);
     for byte in text.as_str().as_bytes() { out.push(*byte); }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::json::Json;
+
+    // Shape captured from https://anilibria.top/api/v1/anime/releases/9542
+    const PAYLOAD: &str = r#"[{"id":9542,"name":{"main":"Провожающая в последний путь Фрирен","english":"Sousou no Frieren"},"year":2023,"type":{"value":"TV"},"description":"desc","poster":{"src":"/storage/releases/posters/9542/p.jpg"},"alias":"sousou-no-frieren","age_rating":{"label":"16+","is_adult":false},"episodes":[{"id":"e1","name":"Конец приключений","ordinal":1,"hls_480":"https://cache.libria.fun/1/480/a.m3u8","hls_720":"https://cache.libria.fun/1/720/b.m3u8","hls_1080":"https://cache.libria.fun/1/1080/c.m3u8"},{"id":"e2","name":"Второй","ordinal":2}]},{"id":9556,"name":{"main":"Наруто"},"year":2002,"type":{"value":"TV"},"poster":{"src":"https://cdn/naruto.jpg"},"episodes":[]}]"#;
+
+    fn cards(payload: &'static str) -> std::string::String {
+        let json = Json::parse(payload).unwrap();
+        let mut catalog = Catalog::new(8);
+        let root = 1usize;
+        let list = if json.kind(root) == crate::json::Kind::Array { root } else { json.path(root, "data") };
+        for node in json.items(list) {
+            catalog.push(node, &json);
+        }
+        let mut out = Vec::with_capacity(64 * 1024);
+        catalog.write(&mut out);
+        std::string::String::from_utf8(out.as_slice().to_vec()).unwrap()
+    }
+
+    #[test]
+    fn parses_release_cards_with_episodes() {
+        let output = cards(PAYLOAD);
+        assert!(output.starts_with('['));
+        assert!(output.ends_with(']'));
+        assert!(output.contains("\"anilibriaId\":9542"));
+        assert!(output.contains("Провожающая в последний путь Фрирен"));
+        assert!(output.contains("https://anilibria.top/storage/releases/posters/9542/p.jpg"));
+        assert!(output.contains("\"playable\":true"));
+        assert!(output.contains("\"hls\":\"https://cache.libria.fun/1/1080/c.m3u8\""));
+        assert!(output.contains("\"q720\":\"https://cache.libria.fun/1/720/b.m3u8\""));
+        assert!(output.contains("\"number\":2"));
+        assert!(output.contains("\"isAdult\":false"));
+        // second release: absolute poster kept, no episodes
+        assert!(output.contains("\"anilibriaId\":9556"));
+        assert!(output.contains("https://cdn/naruto.jpg"));
+        assert!(output.contains("\"playable\":false"));
+    }
+
+    #[test]
+    fn parses_wrapped_catalog_payload() {
+        let wrapped: &'static str = r#"{"data":[{"id":1,"name":{"main":"Тест"},"episodes":[]}],"meta":{"pagination":{"total_page":2}}}"#;
+        let output = cards(wrapped);
+        assert!(output.contains("\"anilibriaId\":1"));
+        assert!(output.contains("Тест"));
+    }
+}
