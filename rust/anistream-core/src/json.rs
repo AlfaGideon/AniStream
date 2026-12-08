@@ -36,7 +36,7 @@ pub const NONE: usize = 0;
 
 impl Json {
     pub fn parse(source: &'static str) -> Option<Json> {
-        let mut parser = Json { nodes: Vec::with_capacity(source.len() / 16 + 8), source };
+        let mut parser = Json { nodes: Vec::with_capacity(source.len() / 8 + 32), source };
         parser.nodes.push(Node { kind: Kind::Null, start: 0, end: 0, first: NONE, next: NONE });
         let mut index = 0usize;
         skip_ws(source, &mut index);
@@ -70,7 +70,9 @@ impl Json {
     /// True when the node arena overflowed its slab: the tree is incomplete and
     /// must be treated as invalid instead of yielding half-parsed data.
     fn truncated(&self) -> bool {
-        self.nodes.len() + 1 >= self.nodes.cap()
+        // When the slab cannot grow any further, `cap` stays at what was
+        // allocated; a push beyond it was silently dropped.
+        self.nodes.is_full()
     }
 
     fn object(&mut self, index: &mut usize) -> Option<usize> {

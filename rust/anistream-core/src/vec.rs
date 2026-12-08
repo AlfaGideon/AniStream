@@ -41,6 +41,7 @@ impl<T: Copy> Vec<T> {
 
     pub fn len(&self) -> usize { self.len }
     pub fn cap(&self) -> usize { self.cap }
+    pub fn is_full(&self) -> bool { self.len >= self.cap }
 
     /// Keeps the allocation but forgets the elements (used when a parser is
     /// reused for the next payload, e.g. the detail card's episode list).
