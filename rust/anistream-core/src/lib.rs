@@ -26,6 +26,10 @@ fn panic(_info: &core::panic::PanicInfo) -> ! {
     loop {}
 }
 
+pub mod json;
+pub mod release;
+pub mod vec;
+
 fn slice(ptr: *const u8, len: usize) -> &'static [u8] {
     if ptr.is_null() || len == 0 {
         return &[];
@@ -305,4 +309,49 @@ mod tests {
         let flags = [1u8, 0, 1, 1];
         assert_eq!(count_playable(flags.as_ptr(), flags.len()), 3);
     }
+}
+
+/// Parses an AniLibria v1 release payload into card JSON.
+///
+/// Accepts either a bare array (`/anime/releases/latest`) or an object with a
+/// `data` array (`/anime/catalog/releases`). Writes escaped JSON to `dst` and
+/// returns the number of bytes written, or a negative code on failure:
+///   -1 invalid JSON, -2 output buffer too small.
+#[no_mangle]
+pub extern "C" fn anilibria_cards(src_ptr: *const u8, src_len: usize, dst_ptr: *mut u8, dst_cap: usize, max_cards: u32) -> i32 {
+    if src_len == 0 || dst_ptr.is_null() || dst_cap == 0 {
+        return -1;
+    }
+    vec::reset();
+    let source = match core::str::from_utf8(slice(src_ptr, src_len)) {
+        Ok(text) => text,
+        Err(_) => return -1,
+    };
+    let json = match json::Json::parse(source) {
+        Some(parsed) => parsed,
+        None => return -1,
+    };
+
+    let root = 1usize;
+    let list = if json.kind(root) == json::Kind::Array {
+        root
+    } else {
+        json.path(root, "data")
+    };
+    if list == json::NONE {
+        return -1;
+    }
+
+    let cap = if max_cards == 0 { 64 } else { max_cards.min(256) as usize };
+    let mut catalog = release::Catalog::new(cap);
+    for node in json.items(list) {
+        if catalog.release_count() >= cap { break; }
+        catalog.push(node, &json);
+    }
+
+    let mut out = vec::Vec::from_raw(dst_ptr, dst_cap);
+    catalog.write(&mut out);
+    let written = out.len();
+    if written >= dst_cap { return -2; }
+    written as i32
 }

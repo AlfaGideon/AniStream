@@ -1,0 +1,309 @@
+//! AniLibria release parser: turns the v1 API JSON into the internal card model.
+//!
+//! Written against responses captured from a GitHub Actions runner:
+//!   GET https://anilibria.top/api/v1/anime/releases/latest?limit=N  -> [Release]
+//!   GET https://anilibria.top/api/v1/anime/catalog/releases?search= -> { data: [Release], meta }
+//!   GET https://anilibria.top/api/v1/anime/releases/{id}            -> Release + episodes
+//!
+//! Release:  { id, name:{main,english}, year, type:{value}, poster:{src}, alias,
+//!             description, genres:[{name}], members:[{role:{value,description},nickname}],
+//!             age_rating:{label,is_adult}, episodes:[{id,name,ordinal,preview:{src},
+//!             hls_480,hls_720,hls_1080}] }
+
+use crate::json::{write_escaped, Json, NONE};
+use crate::vec::Vec;
+
+pub const MAX_EPISODES: usize = 2000;
+
+#[derive(Clone, Copy)]
+pub struct Episode {
+    pub number: u32,
+    pub hls_480: usize,
+    pub hls_720: usize,
+    pub hls_1080: usize,
+    pub name: usize,
+}
+
+#[derive(Clone, Copy)]
+pub struct Release {
+    pub id: u64,
+    pub title: usize,
+    pub alt: usize,
+    pub year: u32,
+    pub poster: usize,
+    pub episode_count: u32,
+    pub is_adult: bool,
+    pub is_tv: bool,
+    pub episodes_start: usize,
+    pub episodes_len: usize,
+}
+
+/// Interns strings into one byte pool and returns `(offset << 16) | len`.
+struct Pool {
+    bytes: Vec<u8>,
+}
+
+impl Pool {
+    fn new(capacity: usize) -> Pool { Pool { bytes: Vec::with_capacity(capacity) } }
+
+    fn intern(&mut self, text: &str) -> usize {
+        let offset = self.bytes.len();
+        for byte in text.as_bytes() {
+            self.bytes.push(*byte);
+        }
+        let len = self.bytes.len() - offset;
+        if len > 0xFFFF { return 0; }
+        (offset << 16) | len
+    }
+
+    fn get(&self, handle: usize) -> &[u8] {
+        if handle == 0 { return &[]; }
+        let offset = handle >> 16;
+        let len = handle & 0xFFFF;
+        let slice = self.bytes.as_slice();
+        if offset + len > slice.len() { return &[]; }
+        &slice[offset..offset + len]
+    }
+}
+
+pub struct Catalog {
+    releases: Vec<Release>,
+    episodes: Vec<Episode>,
+    pool: Pool,
+}
+
+impl Catalog {
+    fn new(capacity: usize) -> Catalog {
+        Catalog {
+            releases: Vec::with_capacity(capacity),
+            episodes: Vec::with_capacity(capacity * 4),
+            pool: Pool::new(capacity * 512),
+        }
+    }
+
+    fn text(&self, handle: usize) -> &str {
+        core::str::from_utf8(self.pool.get(handle)).unwrap_or("")
+    }
+
+    pub fn push(&mut self, node: usize, json: &Json) {
+        if node == NONE || json.usize_path(node, "id") == 0 { return; }
+        let main = json.str_path(node, "name.main");
+        let english = json.str_path(node, "name.english");
+        let title = if main.is_empty() { english } else { main };
+        if title.is_empty() { return; }
+
+        let poster_raw = json.str_path(node, "poster.src");
+        let poster = if poster_raw.starts_with("http") {
+            self.pool.intern(poster_raw)
+        } else if poster_raw.is_empty() {
+            0
+        } else {
+            self.pool.intern(&format_abs(poster_raw))
+        };
+
+        let episodes_start = self.episodes.len();
+        let list = json.path(node, "episodes");
+        let mut count = 0u32;
+        for episode_node in json.items(list) {
+            if self.episodes.len() - episodes_start >= MAX_EPISODES { break; }
+            let number = json.usize_path(episode_node, "ordinal") as u32;
+            let name = self.pool.intern(json.str_path(episode_node, "name"));
+            self.episodes.push(Episode {
+                number,
+                hls_480: self.pool.intern(json.str_path(episode_node, "hls_480")),
+                hls_720: self.pool.intern(json.str_path(episode_node, "hls_720")),
+                hls_1080: self.pool.intern(json.str_path(episode_node, "hls_1080")),
+                name,
+            });
+            count += 1;
+        }
+
+        let age_label = json.str_path(node, "age_rating.label");
+        let is_adult = json.truthy(json.path(node, "age_rating.is_adult"));
+        let type_value = json.str_path(node, "type.value");
+        self.releases.push(Release {
+            id: json.usize_path(node, "id") as u64,
+            title: self.pool.intern(title),
+            alt: self.pool.intern(if english.is_empty() { title } else { english }),
+            year: json.usize_path(node, "year") as u32,
+            poster,
+            episode_count: if count > 0 { count } else { json.usize_path(node, "episodes_total") as u32 },
+            is_adult: is_adult || age_label.contains("18"),
+            is_tv: type_value.eq_ignore_ascii_case("TV"),
+            episodes_start,
+            episodes_len: count as usize,
+        });
+    }
+
+    pub fn release_count(&self) -> usize { self.releases.len() }
+
+    fn playable(&self, release: &Release) -> bool {
+        for index in 0..release.episodes_len {
+            if let Some(episode) = self.episodes.get(release.episodes_start + index) {
+                if self.text(episode.hls_1080).len() + self.text(episode.hls_720).len() + self.text(episode.hls_480).len() > 0 {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    /// Card JSON (one object per release) appended to `out`.
+    pub fn write(&self, out: &mut Vec<u8>) { self.write_cards(out) }
+        out.push(b'[');
+        for (index, release) in self.releases.as_slice().iter().enumerate() {
+            if index > 0 { out.push(b','); }
+            self.write_card(out, release);
+        }
+        out.push(b']');
+    }
+
+    fn write_card(&self, out: &mut Vec<u8>, release: &Release) {
+        let mut buffer = [0u8; 4096];
+        out.push(b'{');
+        push_key(out, b"id");
+        write_num(out, release.id);
+        push_key(out, b"anilibriaId");
+        write_num(out, release.id);
+        push_key(out, b"source");
+        push_str(out, b"AniLibria");
+        push_key(out, b"title");
+        push_escaped(out, self.text(release.title));
+        push_key(out, b"alt");
+        push_escaped(out, self.text(release.alt));
+        push_key(out, b"russianTitle");
+        push_escaped(out, self.text(release.title));
+        push_key(out, b"year");
+        push_escaped(out, &format_num(release.year as u64));
+        push_key(out, b"yearNum");
+        write_num(out, release.year as u64);
+        push_key(out, b"poster");
+        push_escaped(out, self.text(release.poster));
+        push_key(out, b"isAdult");
+        push_bool(out, release.is_adult);
+        push_key(out, b"isTV");
+        push_bool(out, release.is_tv);
+        push_key(out, b"totalEpisodes");
+        write_num(out, release.episode_count as u64);
+        push_key(out, b"playable");
+        push_bool(out, self.playable(release));
+        push_key(out, b"episodes");
+        out.push(b'[');
+        for index in 0..release.episodes_len {
+            if let Some(episode) = self.episodes.get(release.episodes_start + index) {
+                if index > 0 { out.push(b','); }
+                let _ = &mut buffer;
+                out.push(b'{');
+                push_key(out, b"number");
+                write_num(out, episode.number as u64);
+                push_key(out, b"title");
+                push_escaped(out, self.text(episode.name));
+                push_key(out, b"hls");
+                push_escaped(out, self.best_hls(episode));
+                push_key(out, b"q1080");
+                push_escaped(out, self.text(episode.hls_1080));
+                push_key(out, b"q720");
+                push_escaped(out, self.text(episode.hls_720));
+                push_key(out, b"q480");
+                push_escaped(out, self.text(episode.hls_480));
+                out.push(b'}');
+            }
+        }
+        out.push(b']');
+        out.push(b'}');
+    }
+
+    fn best_hls(&self, episode: &Episode) -> &str {
+        for handle in [episode.hls_1080, episode.hls_720, episode.hls_480] {
+            let value = self.text(handle);
+            if !value.is_empty() { return value; }
+        }
+        ""
+    }
+}
+
+/// Prefixes a relative AniLibria path with the site origin (no_std friendly).
+fn format_abs(path: &str) -> TinyStr {
+    let mut buffer = [0u8; 512];
+    let prefix = b"https://anilibria.top";
+    let mut written = 0usize;
+    for byte in prefix.iter() {
+        if written < buffer.len() { buffer[written] = *byte; written += 1; }
+    }
+    let needs_slash = !path.starts_with('/');
+    if needs_slash && written < buffer.len() { buffer[written] = b'/'; written += 1; }
+    for byte in path.as_bytes() {
+        if written < buffer.len() { buffer[written] = *byte; written += 1; }
+    }
+    TinyStr { buffer, len: written }
+}
+
+pub struct TinyStr {
+    buffer: [u8; 512],
+    len: usize,
+}
+
+impl TinyStr {
+    fn as_str(&self) -> &str {
+        core::str::from_utf8(&self.buffer[..self.len]).unwrap_or("")
+    }
+}
+
+fn format_num(value: u64) -> TinyStr {
+    let mut buffer = [0u8; 24];
+    let mut written = 0usize;
+    let mut number = value;
+    let mut digits = [0u8; 20];
+    let mut count = 0usize;
+    if number == 0 { digits[0] = b'0'; count = 1; }
+    while number > 0 {
+        digits[count] = b'0' + (number % 10) as u8;
+        number /= 10;
+        count += 1;
+    }
+    while count > 0 {
+        count -= 1;
+        buffer[written] = digits[count];
+        written += 1;
+    }
+    TinyStr { buffer: [0u8; 512], len: written }.with_payload(&buffer[..written])
+}
+
+impl TinyStr {
+    fn with_payload(mut self, payload: &[u8]) -> TinyStr {
+        for (index, byte) in payload.iter().enumerate() {
+            self.buffer[index] = *byte;
+        }
+        self
+    }
+}
+
+fn push_key(out: &mut Vec<u8>, key: &[u8]) {
+    out.push(b'"');
+    for byte in key { out.push(*byte); }
+    out.push(b'"');
+    out.push(b':');
+}
+
+fn push_str(out: &mut Vec<u8>, text: &[u8]) {
+    out.push(b'"');
+    for byte in text { out.push(*byte); }
+    out.push(b'"');
+}
+
+fn push_escaped(out: &mut Vec<u8>, text: &str) {
+    let mut buffer = [0u8; 4096];
+    let written = write_escaped(text, &mut buffer);
+    out.push(b'"');
+    for byte in &buffer[..written] { out.push(*byte); }
+    out.push(b'"');
+}
+
+fn push_bool(out: &mut Vec<u8>, value: bool) {
+    for byte in if value { b"true" } else { b"false" } { out.push(*byte); }
+}
+
+fn write_num(out: &mut Vec<u8>, value: u64) {
+    let text = format_num(value);
+    for byte in text.as_str().as_bytes() { out.push(*byte); }
+}
