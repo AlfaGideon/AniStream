@@ -3,9 +3,8 @@ name: Build Android APK
 on:
   push:
     branches:
-      - arena/a53fe3b3-anistream
-    paths-ignore:
-      - 'releases/**'
+      - arena/fea58b73-anistream
+      - main
   workflow_dispatch:
 
 permissions:
@@ -62,11 +61,14 @@ jobs:
             exit 1
           fi
 
-      - name: Build web app and sync native project
+      - name: Test and build web app
         run: |
           npm ci
+          npm test
           npm run build
-          npx cap sync android
+
+      - name: Sync native project
+        run: npx cap sync android
 
       - name: Build versioned APK
         working-directory: android
@@ -81,27 +83,41 @@ jobs:
           fi
           ./gradlew assembleDebug --no-daemon "${args[@]}"
 
-      - name: Publish versioned APK and update manifest
+      - name: Publish APK and update manifest as a GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          mkdir -p releases
-          cp android/app/build/outputs/apk/debug/app-debug.apk releases/AniStream-debug.apk
-          SHA256=$(sha256sum releases/AniStream-debug.apk | cut -d ' ' -f 1)
-          cat > releases/latest.json <<EOF
+          cp android/app/build/outputs/apk/debug/app-debug.apk "AniStream-${APP_VERSION_NAME}.apk"
+          SHA256=$(sha256sum "AniStream-${APP_VERSION_NAME}.apk" | cut -d ' ' -f 1)
+          DOWNLOAD_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/v${APP_VERSION_NAME}/AniStream-${APP_VERSION_NAME}.apk"
+          cat > latest.json <<EOF
           {
             "versionCode": ${APP_VERSION_CODE},
             "versionName": "${APP_VERSION_NAME}",
-            "apkUrl": "https://raw.githubusercontent.com/AlfaGideon/AniStream/arena/a53fe3b3-anistream/releases/AniStream-debug.apk",
+            "apkUrl": "${DOWNLOAD_URL}",
             "sha256": "${SHA256}",
             "signedWithPersistentKey": ${ANISTREAM_SIGNING_READY}
           }
           EOF
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add releases/AniStream-debug.apk releases/latest.json
-          if ! git diff --cached --quiet; then
-            git commit -m "Publish AniStream ${APP_VERSION_NAME} APK"
-            git push
-          fi
+          {
+            echo "## AniStream ${APP_VERSION_NAME}"
+            echo ""
+            echo "Сборка ${APP_VERSION_CODE} от $(date -u '+%Y-%m-%d %H:%M UTC')."
+            echo ""
+            echo "Скачать APK: AniStream-${APP_VERSION_NAME}.apk"
+            echo ""
+            echo "SHA-256: \`${SHA256}\`"
+            if [ "${ANISTREAM_SIGNING_READY}" != "true" ]; then
+              echo ""
+              echo "> Сборка подписана debug-ключом: установка поверх другой сборки может потребовать удаления приложения."
+            fi
+          } > release-notes.md
+          gh release create "v${APP_VERSION_NAME}" \
+            "AniStream-${APP_VERSION_NAME}.apk" \
+            latest.json \
+            --title "AniStream ${APP_VERSION_NAME}" \
+            --notes-file release-notes.md \
+            --latest
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4

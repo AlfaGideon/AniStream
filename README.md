@@ -15,7 +15,9 @@
 
 ## OTA и подпись APK
 
-В настройках Android есть проверка `releases/latest.json`, загрузка APK с GitHub, сверка SHA-256 и запуск системного установщика. GitHub Actions увеличивает `versionCode` на каждом запуске и обновляет APK-манифест.
+Каждый пуш в ветку `arena/fea58b73-anistream` (и в `main`) запускает GitHub Actions: прогоняет тесты, собирает веб-приложение, синхронизирует Capacitor, собирает APK и публикует его **GitHub Release** (`v0.1.N`). В релиз попадают сам APK и манифест `latest.json`; APK больше не коммитится в git. В приложении проверка обновления читает `releases/latest/download/latest.json`, а при недоступности — GitHub Releases API.
+
+Скачать последнюю сборку: [Releases](https://github.com/AlfaGideon/AniStream/releases/latest).
 
 Чтобы Android разрешил обновлять APK **поверх установленного**, подпись должна оставаться одной и той же. Для этого workflow использует Actions secrets:
 
@@ -26,7 +28,7 @@
 
 Без них Android-сборка остаётся временно подписанной debug-ключом и OTA установщик будет намеренно заблокирован. Уже установленные APK ранее подписывались разными временными ключами: первый переход на постоянный ключ потребует один раз удалить старую сборку и поставить новую. После настройки постоянной подписи следующие обновления устанавливаются поверх неё. Keystore и его пароли нужно хранить в надёжной резервной копии: если ключ потерять или заменить, Android не разрешит обновить установленное приложение поверх.
 
-Сейчас загрузка latest-манифеста рассчитана на публичную GitHub-ветку. Если сделать репозиторий приватным, для OTA потребуется OAuth-вход в GitHub; токен нельзя безопасно вшивать в APK.
+Сейчас загрузка latest-манифеста рассчитана на публичный GitHub-репозиторий. Если сделать репозиторий приватным, для OTA потребуется OAuth-вход в GitHub; токен нельзя безопасно вшивать в APK.
 
 ## Разработка и APK
 
@@ -44,4 +46,4 @@ npx cap sync android
 cd android && ./gradlew assembleDebug
 ```
 
-Актуальная debug-сборка: [AniStream-debug.apk](https://raw.githubusercontent.com/AlfaGideon/AniStream/arena/a53fe3b3-anistream/releases/AniStream-debug.apk).
+Актуальная debug-сборка: [GitHub Releases](https://github.com/AlfaGideon/AniStream/releases/latest) (APK + `latest.json`).
