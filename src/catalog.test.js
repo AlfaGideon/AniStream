@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { searchCatalog, findKitsuStreaming, SOURCE_DETAILS } from './catalog.js';
+import { searchCatalog, findKitsuStreaming, SOURCE_DETAILS, pickOfficialLinks } from './catalog.js';
 
 const response = payload => ({ ok: true, status: 200, json: async () => payload });
 const anilistItem = ({ id=1, idMal=77, isAdult=false }={}) => ({
@@ -21,12 +21,13 @@ test('combines catalogue results and keeps the AniList entry for a shared MAL id
     return response({ data: [], included: [], links: {} });
   };
   const result = await searchCatalog({ filter: 'Аниме', page: 1 });
-  assert.equal(result.items.length, 1);
-  assert.equal(result.items[0].title, 'Example title');
+  const live = result.items.filter(item => !item.shelf);
+  assert.equal(live.length, 1);
+  assert.equal(live[0].title, 'Example title');
   assert.equal(result.items[0].source, 'AniList');
-  assert.deepEqual(result.items[0].sources, ['AniList', 'MyAnimeList · Jikan']);
+  assert.deepEqual(live[0].sources, ['AniList', 'MyAnimeList · Jikan']);
   assert.equal(result.hasNext, true);
-  assert.deepEqual(result.sources, ['AniList', 'MyAnimeList / Jikan', 'Kitsu']);
+  assert.deepEqual(result.sources, ['AniList', 'MyAnimeList / Jikan', 'Kitsu', 'AniLibria']);
   assert.equal(result.health.filter(source => ['AniList','MyAnimeList / Jikan','Kitsu'].includes(source.name)).every(source => source.status === 'ok'), true);
   assert.equal(result.health.find(source => source.name === 'YouTube').status, 'skipped');
   assert.equal(result.health.find(source => source.name === 'VK Видео').status, 'skipped');
@@ -80,7 +81,55 @@ test('returns a useful error if every metadata source is unavailable', async t =
   const originalFetch = globalThis.fetch;
   t.after(() => { globalThis.fetch = originalFetch; });
   globalThis.fetch = async () => { throw new Error('offline'); };
-  await assert.rejects(searchCatalog({ filter: 'Аниме', page: 1 }), /offline/);
+  // Anime grids are backstopped by the bundled shelf, so the manga grid is
+  // the place where a total outage must surface as an error.
+  await assert.rejects(searchCatalog({ filter: 'Манга', page: 1 }), /offline|Failed to fetch|AniLibria|не ответил/);
+});
+
+test('keeps the catalogue alive when AniList is blocked but AniLibria answers', async t => {
+  const { clearAnilibriaCache } = await import('./anilibria.js');
+  clearAnilibriaCache();
+  const originalFetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = originalFetch; });
+  globalThis.fetch = async url => {
+    const href = String(url);
+    if (href.includes('anilibria')) return response({ data: [{
+      id: 9000, name: { main: 'Фрирен', english: 'Frieren' }, year: 2023, type: { value: 'TV' },
+      poster: { src: '/p.jpg' }, genres: [], members: [], description: 'desc',
+      episodes: [{ id: 'e1', ordinal: 1, name: 'Серия 1', hls_720: 'https://cache.libria.fun/v/720/a.m3u8' }],
+    }] });
+    throw new Error('Failed to fetch');
+  };
+  const result = await searchCatalog({ filter: 'Аниме', page: 1 });
+  const live=result.items.filter(item=>!item.shelf);
+  assert.equal(live.length, 1);
+  assert.equal(live[0].source, 'AniLibria');
+  assert.equal(result.items.find(item=>!item.shelf).playable, true);
+  assert.match(result.warning, /AniList/);
+});
+
+test('merges AniLibria playback data into an AniList card with the same title', async t => {
+  const { clearAnilibriaCache } = await import('./anilibria.js');
+  clearAnilibriaCache();
+  const originalFetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = originalFetch; });
+  globalThis.fetch = async url => {
+    const href = String(url);
+    if (href.includes('graphql.anilist.co')) return response({ data: { Page: { pageInfo: { hasNextPage: false }, media: [anilistItem()] } } });
+    if (href.includes('anilibria')) return response({ data: [{
+      id: 9000, name: { main: 'Example title', english: 'Example' }, year: 2024, type: { value: 'TV' },
+      poster: { src: '/p.jpg' }, genres: [], members: [], description: 'desc',
+      episodes: [{ id: 'e1', ordinal: 1, hls_720: 'https://cache.libria.fun/v/720/a.m3u8' }],
+    }] });
+    return response({ data: [], included: [], links: {}, pagination: { has_next_page: false } });
+  };
+  const result = await searchCatalog({ filter: 'Аниме', page: 1 });
+  const item = result.items.find(entry => entry.malId === 77);
+  assert.equal(item.source, 'AniList');
+  assert.equal(item.anilibriaId, 9000);
+  assert.equal(item.russianTitle, 'Example title');
+  assert.equal(item.episodeList.length, 1);
+  assert.ok(item.sources.includes('AniLibria'));
 });
 
 test('uses Kitsu public catalog data when it has an entry not returned by the other APIs', async t => {
@@ -93,12 +142,68 @@ test('uses Kitsu public catalog data when it has an entry not returned by the ot
     if(href.includes('kitsu.io')) return response({data:[{id:'1555',type:'anime',attributes:{canonicalTitle:'Naruto Shippuden',titles:{en:'Naruto: Shippuden'},posterImage:{large:'https://img.example/kitsu.jpg'},averageRating:'84.07',episodeCount:500,userCount:210000,nsfw:false,youtubeVideoId:'1dy2zPPrKD0',slug:'naruto-shippuden'},relationships:{streamingLinks:{links:{related:'https://kitsu.io/api/edge/anime/1555/streaming-links'}}}}],included:[{id:'44',type:'mappings',attributes:{externalSite:'myanimelist/anime',externalId:'1735'}}],links:{next:null}});
     throw new Error(`Unexpected URL ${href}`);
   };
+  const { clearAnilibriaCache } = await import('./anilibria.js');
+  clearAnilibriaCache();
   const result=await searchCatalog({filter:'Аниме',page:1});
-  assert.equal(result.items.length,1);
-  assert.equal(result.items[0].source,'Kitsu');
-  assert.deepEqual(result.items[0].sources,['Kitsu']);
-  assert.equal(result.items[0].malId,1735);
-  assert.equal(result.items[0].streamingUrl,'https://kitsu.io/api/edge/anime/1555/streaming-links');
+  const live=result.items.filter(item=>!item.shelf);
+  assert.equal(live.length,1);
+  assert.equal(live[0].source,'Kitsu');
+  // AniLibria is unreachable here and must not be glued onto an unrelated card
+  assert.deepEqual(live[0].sources,['Kitsu']);
+  assert.equal(live[0].anilibriaId,undefined);
+  assert.equal(live[0].malId,1735);
+  assert.equal(live[0].streamingUrl,'https://kitsu.io/api/edge/anime/1555/streaming-links');
+});
+
+test('never attaches an AniLibria release to a card about another anime', async t => {
+  const { clearAnilibriaCache } = await import('./anilibria.js');
+  clearAnilibriaCache();
+  const originalFetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = originalFetch; });
+  const GOBLIN = {
+    id: 10338, name: { main: 'Я перевоплотился в гоблина, вопросы есть?' }, year: 2026, type: { value: 'TV' },
+    poster: { src: '/p.jpg' }, genres: [], members: [], description: 'desc',
+    episodes: [{ id: 'e1', ordinal: 1, hls_720: 'https://cache.libria.fun/v/720/a.m3u8' }],
+  };
+  globalThis.fetch = async url => {
+    const href = String(url);
+    if (href.includes('graphql.anilist.co')) return response({ data: { Page: { pageInfo: { hasNextPage: false }, media: [anilistItem({ id: 21, idMal: 21 })] } } });
+    if (href.includes('api.jikan.moe')) return response({ data: [], pagination: { has_next_page: false } });
+    if (href.includes('anilibria')) return response({ data: [GOBLIN] });
+    return response({ data: [], included: [], links: {} });
+  };
+  const result = await searchCatalog({ filter: 'Аниме', page: 1 });
+  const card = result.items.find(entry => entry.malId === 21);
+  assert.equal(card.anilibriaId, undefined);
+  assert.equal(card.playable, undefined);
+  assert.deepEqual(card.episodeList, undefined);
+  assert.ok(!card.sources.includes('AniLibria'));
+});
+
+test('a search keeps the AniLibria result playable instead of dropping it', async t => {
+  const { clearAnilibriaCache } = await import('./anilibria.js');
+  clearAnilibriaCache();
+  const originalFetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = originalFetch; });
+  const GOBLIN = {
+    id: 10338, name: { main: 'Я перевоплотился в гоблина, вопросы есть?' }, year: 2026, type: { value: 'TV' },
+    poster: { src: '/p.jpg' }, genres: [], members: [], description: 'desc',
+    episodes: [{ id: 'e1', ordinal: 1, hls_720: 'https://cache.libria.fun/v/720/a.m3u8' }],
+  };
+  globalThis.fetch = async url => {
+    const href = String(url);
+    if (href.includes('graphql.anilist.co')) return response({ data: { Page: { pageInfo: { hasNextPage: false }, media: [] } } });
+    if (href.includes('api.jikan.moe')) return response({ data: [], pagination: { has_next_page: false } });
+    if (href.includes('/app/search/releases')) return response([GOBLIN]);
+    if (href.includes('anilibria')) return response([]);
+    return response({ data: [], included: [], links: {} });
+  };
+  const result = await searchCatalog({ query: 'гоблин', filter: 'Аниме', page: 1 });
+  const card = result.items.find(entry => entry.anilibriaId === 10338);
+  assert.ok(card, 'the matching AniLibria release must stay in the results');
+  assert.equal(card.playable, true);
+  assert.equal(card.episodeList.length, 1);
+  assert.equal(card.episodeList[0].hls, 'https://cache.libria.fun/v/720/a.m3u8');
 });
 
 test('resolves official provider links and normalizes them to HTTPS', async t => {
@@ -253,4 +358,118 @@ test('does not reauthorize a VK ID token after VK error 1051 profile-type reject
   assert.equal(health.status,'error');
   assert.match(health.message,/тип профиля\/токена не поддерживает этот метод/);
   assert.match(result.warning,/тип профиля\/токена не поддерживает этот метод/);
+});
+
+test('keeps official streaming links and episodes from AniList', async t => {
+  const originalFetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = originalFetch; });
+  globalThis.fetch = async url => {
+    const href = String(url);
+    if (href.includes('graphql.anilist.co')) return response({ data: { Page: { pageInfo: { hasNextPage: false }, media: [{
+      ...anilistItem(),
+      externalLinks: [
+        { url: 'https://www.crunchyroll.com/series/1', site: 'Crunchyroll', type: 'STREAMING', language: 'en' },
+        { url: 'https://www.kinopoisk.ru/series/1', site: 'Кинопоиск', type: 'STREAMING', language: 'ru' },
+        { url: 'https://anilist.co/forum/1', site: 'Forum', type: 'OTHER', language: null },
+        { url: 'http://insecure.example/x', site: 'Crunchyroll', type: 'STREAMING' },
+      ],
+      streamingEpisodes: [
+        { title: 'Episode 1', site: 'Crunchyroll', thumbnail: 'https://img.example/1.jpg', url: 'https://www.crunchyroll.com/watch/1' },
+        { title: 'Broken', site: 'X', thumbnail: null, url: 'not-a-url' },
+      ],
+      nextAiringEpisode: { episode: 3, airingAt: 1768000000 },
+    }] } } });
+    return response({ data: [], included: [], links: {}, pagination: { has_next_page: false } });
+  };
+  const result = await searchCatalog({ filter: 'Аниме', page: 1 });
+  const item = result.items[0];
+  assert.deepEqual(item.officialLinks.map(link => link.name), ['Crunchyroll', 'Кинопоиск']);
+  assert.equal(item.streamingEpisodes.length, 1);
+  assert.equal(item.streamingEpisodes[0].url, 'https://www.crunchyroll.com/watch/1');
+  assert.deepEqual(item.nextEpisode, { episode: 3, airingAt: 1768000000 });
+  assert.equal(item.totalEpisodes, 12);
+});
+
+test('pickOfficialLinks rejects unknown hosts and duplicates', () => {
+  const links = pickOfficialLinks([
+    { site: 'Crunchyroll', url: 'https://www.crunchyroll.com/a' },
+    { site: 'Mirror', url: 'https://www.crunchyroll.com/a' },
+    { site: 'Random', url: 'https://random.example/watch' },
+    { site: 'Netflix', url: 'http://www.netflix.com/title/1' },
+  ]);
+  assert.deepEqual(links, [{ name: 'Crunchyroll', url: 'https://www.crunchyroll.com/a' }]);
+});
+
+test('queries RuTube public API and builds embeddable video cards', async t => {
+  const originalFetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = originalFetch; });
+  let rutubeUrl = '';
+  globalThis.fetch = async url => {
+    const href = String(url);
+    if (href.includes('graphql.anilist.co')) return response({ data: { Page: { pageInfo: { hasNextPage: false }, media: [] } } });
+    if (href.includes('api.jikan.moe')) return response({ data: [], pagination: { has_next_page: false } });
+    if (href.includes('kitsu.io')) return response({ data: [], included: [], links: {} });
+    if (href.includes('rutube.ru/api/video/')) {
+      rutubeUrl = href;
+      return response({ has_next: false, results: [{
+        id: 'a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6', title: 'Фрирен 1 серия', description: 'озвучка',
+        duration: 1440, hits: 5000, created_ts: '2023-10-01T10:00:00', thumbnail_url: 'https://img.example/rt.jpg',
+        author: { name: 'AniLibria' }, embed_url: 'https://rutube.ru/play/embed/a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6',
+      }] });
+    }
+    throw new Error(`Unexpected URL ${href}`);
+  };
+  const result = await searchCatalog({ filter: 'Видео', query: 'Фрирен', page: 1, sourceFilter: 'RuTube' });
+  const video = result.items.find(item => item.source === 'RuTube');
+  assert.ok(video, 'RuTube card is present');
+  assert.equal(video.videoEmbedUrl, 'https://rutube.ru/play/embed/a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6');
+  assert.equal(video.cover, 'https://img.example/rt.jpg');
+  assert.equal(video.episodes, '24:00');
+  assert.match(rutubeUrl, /query=%D0%A4%D1%80%D0%B8%D1%80%D0%B5%D0%BD/);
+  assert.equal(result.health.find(source => source.name === 'RuTube').status, 'ok');
+});
+
+test('never hangs when every source hangs (blocked RU network)', async t => {
+  const { clearAnilibriaCache } = await import('./anilibria.js');
+  clearAnilibriaCache();
+  const originalFetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = originalFetch; });
+  // A blocked TLS handshake can leave requests pending forever.
+  globalThis.fetch = () => new Promise(() => {});
+  const started = Date.now();
+  const result = await searchCatalog({ filter: 'Аниме', page: 1 });
+  const elapsed = Date.now() - started;
+  assert.ok(elapsed < 12000, `catalogue must settle fast, took ${elapsed}ms`);
+  assert.ok(result.items.length >= 20, 'bundled shelf must fill the catalogue');
+  assert.equal(result.shelfUsed, true);
+  assert.equal(result.items[0].shelf, true);
+  assert.ok(result.items.every(item => item.russianTitle), 'shelf cards need Russian titles');
+});
+
+test('bundled shelf fills the catalogue when every source is blocked', async t => {
+  const { clearAnilibriaCache } = await import('./anilibria.js');
+  clearAnilibriaCache();
+  const originalFetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = originalFetch; });
+  globalThis.fetch = async () => { throw new TypeError('Failed to fetch'); };
+  const result = await searchCatalog({ filter: 'Аниме', page: 1 });
+  assert.equal(result.shelfUsed, true);
+  assert.ok(result.items.length >= 20);
+  assert.ok(result.items.some(item => item.malId === 52991));
+  assert.ok(result.warning.length > 0, 'user must be told that sources are down');
+});
+
+test('a single live result is topped up so the grid is never nearly empty', async t => {
+  const { clearAnilibriaCache } = await import('./anilibria.js');
+  clearAnilibriaCache();
+  const originalFetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = originalFetch; });
+  globalThis.fetch = async url => {
+    if (String(url).includes('graphql.anilist.co')) return response({ data: { Page: { pageInfo: { hasNextPage: false }, media: [anilistItem()] } } });
+    throw new TypeError('Failed to fetch');
+  };
+  const result = await searchCatalog({ filter: 'Аниме', page: 1 });
+  assert.equal(result.shelfUsed, true);
+  assert.ok(result.items.length >= 12, 'grid must be filled, not nearly empty');
+  assert.ok(result.items.some(item => !item.shelf), 'the live card must survive the top-up');
 });

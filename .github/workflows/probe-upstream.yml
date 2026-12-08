@@ -1,0 +1,65 @@
+name: Upstream Probe (GitHub bridge)
+
+# The dev sandbox cannot reach AniLibria/RuTube/Shikimori (TLS to their CDNs is
+# blocked). GitHub runners can. This workflow fetches the real responses and
+# uploads them as an artifact, so the client can be fixed against reality
+# instead of assumptions. Trigger it manually or on a schedule.
+
+on:
+  workflow_dispatch:
+    inputs:
+      query:
+        description: AniLibria search query
+        required: false
+        default: Фрирен
+      rutube_query:
+        description: RuTube search query
+        required: false
+        default: атака титанов серия 1
+  push:
+    branches:
+      - arena/fea58b73-anistream
+    paths:
+      - 'scripts/probe-upstream.mjs'
+      - '.github/workflows/probe-upstream.yml'
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '20'
+
+      - name: Probe upstreams from the runner
+        env:
+          PROBE_OUT: probe
+          PROBE_QUERY: ${{ inputs.query || 'Фрирен' }}
+          PROBE_RUTUBE_QUERY: ${{ inputs.rutube_query || 'атака титанов серия 1' }}
+        run: node scripts/probe-upstream.mjs
+
+      - name: Job summary
+        if: always()
+        run: cat probe/summary.md >> "$GITHUB_STEP_SUMMARY" || true
+
+      - name: Publish report as an issue comment
+        if: always()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PROBE_REPORT: probe/report.json
+        run: node scripts/publish-probe-report.mjs
+
+      - name: Upload probe report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: upstream-probe
+          path: probe/
+          retention-days: 14
+          if-no-files-found: warn

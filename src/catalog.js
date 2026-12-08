@@ -1,10 +1,17 @@
 import { Capacitor, CapacitorHttp } from '@capacitor/core';
 import { vkEmbed } from './media-links.js';
+import { fetchAnilibriaCatalog, isSameStory } from './anilibria.js';
+import { withDeadline } from './http.js';
+import { offlineShelf, findSeed } from './offline-shelf.js';
+import { mergeCatalogue } from './rust-core.js';
 
 const ANILIST_URL = 'https://graphql.anilist.co';
 const JIKAN_URL = 'https://api.jikan.moe/v4';
 const KITSU_URL = 'https://kitsu.io/api/edge';
 const PAGE_SIZE = 18;
+const SOURCE_DEADLINE_MS = 9000;
+// Fewer live titles than this and the bundled shelf tops the grid up.
+const SHELF_MIN_ITEMS = 12;
 const VIDEO_CACHE_TTL = 5 * 60 * 1000;
 const videoSearchCache = new Map();
 
@@ -16,6 +23,9 @@ const MEDIA_QUERY = `query AniStreamCatalog($page:Int!, $search:String, $type:Me
       title { userPreferred romaji english native }
       coverImage { extraLarge large color }
       trailer { id site }
+      nextAiringEpisode { episode airingAt }
+      externalLinks { url site type language }
+      streamingEpisodes { title thumbnail url site }
       relations { edges { relationType(version:2) node { id idMal type format isAdult siteUrl title { userPreferred romaji } coverImage { medium } } } }
     }
   }
@@ -33,10 +43,28 @@ async function cachedVideoSearch(key,run) {
   return value;
 }
 
+// AniList already documents official streaming sites; keep only https URLs.
+const OFFICIAL_LINK_HOSTS = /(crunchyroll\.com|netflix\.com|hulu\.com|disneyplus\.com|primevideo\.com|amazon\.[a-z.]+|hidive\.com|wakanim\.tv|bilibili\.tv|iq\.com|iqiyi\.com|vrv\.co|youtube\.com|tv\.apple\.com|microsoft\.com|kinopoisk\.ru|okko\.tv|ivi\.ru|amediateka\.ru|more\.tv|wink\.ru|kion\.ru|start\.ru|premier\.one)/i;
+const OFFICIAL_LINK_SITES = /(crunchyroll|netflix|hulu|hidive|wakanim|bilibili|iqiyi|vrv|amazon|prime video|disney|apple tv|youtube|kinopoisk|okko|ivi|amediateka|more\.tv|wink|kion|start|premier)/i;
+const httpsUrl = value => { try { const url = new URL(String(value || '')); return url.protocol === 'https:' ? url.href : ''; } catch { return ''; } };
+
+export function pickOfficialLinks(links = []) {
+  const seen = new Set();
+  return links
+    .map(link => ({ name: String(link?.site || '').replace(/\s+/g, ' ').trim(), url: httpsUrl(link?.url) }))
+    .filter(link => link.url && !seen.has(link.url) && (OFFICIAL_LINK_SITES.test(link.name) || OFFICIAL_LINK_HOSTS.test(link.url)))
+    .filter(link => seen.has(link.url) ? false : (seen.add(link.url), true))
+    .slice(0, 8);
+}
+
 function mapAniList(media) {
   const isNovel = media.type === 'MANGA' && ['NOVEL', 'LIGHT_NOVEL'].includes(media.format);
   const kind = media.type === 'ANIME' ? 'Аниме' : isNovel ? 'Ранобэ' : 'Манга';
   const title = media.title?.userPreferred || media.title?.english || media.title?.romaji || 'Без названия';
+  const streamingEpisodes = (media.streamingEpisodes || [])
+    .map(episode => ({ title: cleanText(episode.title || ''), site: String(episode.site || ''), url: httpsUrl(episode.url), thumbnail: httpsUrl(episode.thumbnail) }))
+    .filter(episode => episode.url)
+    .slice(0, 100);
   const related = (media.relations?.edges || []).filter(edge => edge.node?.siteUrl && !edge.node.isAdult).slice(0, 8).map(edge => ({
     id: `anilist-${edge.node.id}`,
     title: edge.node.title?.userPreferred || edge.node.title?.romaji || 'Связанная история',
@@ -56,6 +84,10 @@ function mapAniList(media) {
     url: media.siteUrl, source: 'AniList', isAdult: Boolean(media.isAdult),
     trailer: media.trailer?.id ? { site: media.trailer.site, id: media.trailer.id } : null,
     relations: related, popularity: media.popularity || 0, titleKey: normalizeTitle(title),
+    totalEpisodes: media.type === 'ANIME' ? Number(media.episodes) || null : Number(media.chapters) || null,
+    nextEpisode: media.nextAiringEpisode ? { episode: Number(media.nextAiringEpisode.episode) || null, airingAt: Number(media.nextAiringEpisode.airingAt) || null } : null,
+    officialLinks: pickOfficialLinks(media.externalLinks),
+    streamingEpisodes,
   };
 }
 
@@ -206,25 +238,80 @@ async function queryVkVideos({query,accessToken,signal}) {
   }).filter(video=>video.videoEmbedUrl),hasNext:false};
 }
 
+const RUTUBE_URL = 'https://rutube.ru/api';
+
+export function rutubeVideoEmbed(videoId) {
+  // Real RuTube ids are 32-char hex hashes, but accept any compact slug so a
+  // shorter/older id still gets an embed URL instead of being dropped.
+  const id = String(videoId || '').trim();
+  return /^[a-z0-9_-]{6,}$/i.test(id) ? `https://rutube.ru/play/embed/${id}` : '';
+}
+
+async function queryRutubeVideos({query,signal}) {
+  const params = new URLSearchParams({ query, limit: '12', format: 'json' });
+  const response = await fetch(`${RUTUBE_URL}/video/?${params}`, { signal, headers: { Accept: 'application/json' } });
+  if (response.status === 429) throw new Error('RuTube временно ограничил запросы. Попробуйте через несколько секунд.');
+  if (!response.ok) throw new Error(`RuTube ответил ${response.status}`);
+  const json = await response.json();
+  return {
+    items: (json.results || []).map(video => {
+      const frame = rutubeVideoEmbed(video.id) || (/^https:\/\//i.test(video.embed_url || '') ? video.embed_url : '');
+      if (!frame) return null;
+      return {
+        id: `rutube-video-${video.id}`, title: cleanText(video.title || 'Видео RuTube'), alt: cleanText(video.author?.name || ''),
+        type: 'Видео', mediaType: 'VIDEO', format: 'RuTube', year: String(video.created_ts || '').slice(0, 4) || '—', rating: '—',
+        episodes: videoDuration(video.duration), genres: [cleanText(video.author?.name || 'RuTube')], label: 'RUTUBE',
+        cover: httpsUrl(video.thumbnail_url), banner: '', description: cleanText(video.description || ''),
+        url: `https://rutube.ru/video/${video.id}/`, videoEmbedUrl: frame, source: 'RuTube', sources: ['RuTube'],
+        isAdult: false, trailer: null, relations: [], popularity: Number(video.hits) || 0, titleKey: normalizeTitle(video.title || video.id),
+      };
+    }).filter(Boolean),
+    hasNext: Boolean(json.has_next),
+  };
+}
+
+/**
+ * Searches RuTube for episodes of a title so they can play in an in-app iframe.
+ * Used as the playback fallback when AniLibria has no HLS source: RuTube
+ * embeds are legal, work from Russia, and render inside the app.
+ */
+export async function findRutubeEpisodes(title, { signal } = {}) {
+  const query = String(title || '').trim();
+  if (!query) return [];
+  try {
+    const result = await withDeadline(queryRutubeVideos({ query: `${query} серия`, signal }), SOURCE_DEADLINE_MS, 'RuTube не ответил вовремя');
+    return (result.items || []).slice(0, 12);
+  } catch { return []; }
+}
+
 export async function searchCatalog({query='',filter='Все',adult=false,page=1,signal,videoCredentials={},sourceFilter='Все источники',videoQuery='',refreshVkAccessToken=null}) {
   const requests=[];
   const skipped=[];
   const allSources=sourceFilter==='Все источники';
   const catalogSources=allSources||sourceFilter==='Каталоги';
   const metadataAllowed=filter!=='Видео'&&sourceFilter!=='VK Видео'&&sourceFilter!=='YouTube'&&sourceFilter!=='RuTube'&&sourceFilter!=='Яндекс Видео';
+  const videoOnlyFilter=filter==='Видео';
   const allowAniList=metadataAllowed&&(catalogSources||sourceFilter==='AniList'||(filter==='18+'&&allSources));
   const allowJikan=metadataAllowed&&filter!=='18+'&&(catalogSources||sourceFilter==='Jikan');
   const allowKitsu=metadataAllowed&&filter!=='18+'&&(catalogSources||sourceFilter==='Kitsu');
   if(allowAniList)requests.push({name:'AniList',run:queryAniList({query,filter,adult:filter==='18+'&&adult,page,signal})});
   if(allowJikan)requests.push({name:'MyAnimeList / Jikan',run:queryJikan({query,filter,page,signal})});
   if(allowKitsu)requests.push({name:'Kitsu',run:queryKitsu({query,filter,page,signal})});
+  // AniLibria is the only source here that actually hosts video with Russian
+  // dubbing, and it stays reachable when AniList/Jikan/Kitsu do not.
+  const allowAnilibria=filter!=='18+'&&filter!=='Манга'&&filter!=='Ранобэ'&&(catalogSources||sourceFilter==='AniLibria');
+  if(allowAnilibria)requests.push({name:'AniLibria',run:fetchAnilibriaCatalog({search:query,page,signal})});
 
-  const allowVideo=filter!=='18+'&&(allSources||sourceFilter==='VK Видео'||sourceFilter==='YouTube');
+  const explicitVideoSource=['VK Видео','YouTube','RuTube'].includes(sourceFilter);
+  const allowVideo=filter!=='18+'&&(allSources||explicitVideoSource);
   const defaultVideoQuery=filter==='Манга'?'аниме манга':'аниме';
   const effectiveVideoQuery=String(query||videoQuery||defaultVideoQuery).trim();
   if(allowVideo&&page===1){
     const allowYouTube=allSources||sourceFilter==='YouTube';
     const allowVk=allSources||sourceFilter==='VK Видео';
+    // RuTube needs no credentials, so it is only queried when it is meaningful:
+    // the user opened the video feed or typed a search query.
+    const allowRutube=(allSources||sourceFilter==='RuTube')&&(videoOnlyFilter||Boolean(String(query||'').trim()));
     if(allowYouTube){
       if(videoCredentials.youtubeApiKey)requests.push({name:'YouTube',run:cachedVideoSearch(`youtube:${normalizeTitle(effectiveVideoQuery)}`,()=>queryYouTubeVideos({query:effectiveVideoQuery,apiKey:videoCredentials.youtubeApiKey,signal}))});
       else skipped.push({name:'YouTube',status:'skipped',message:'Для карточек YouTube нужен API key; настройте его в настройках источника.'});
@@ -244,25 +331,46 @@ export async function searchCatalog({query='',filter='Все',adult=false,page=1
       })()});
       else skipped.push({name:'VK Видео',status:'skipped',message:'Подключите VK ID, чтобы искать видео по категории и названию.'});
     }
+  if(allowVideo&&page===1&&allowRutube){
+    requests.push({name:'RuTube',run:cachedVideoSearch(`rutube:${normalizeTitle(effectiveVideoQuery)}`,()=>queryRutubeVideos({query:effectiveVideoQuery,signal}))});
   }
-  if(sourceFilter==='RuTube')skipped.push({name:'RuTube',status:'skipped',message:'В приложении есть только встроенный плеер RuTube; публичного API поиска карточек не подключено.'});
+  }
   if(sourceFilter==='Яндекс Видео')skipped.push({name:'Яндекс Видео',status:'skipped',message:'В приложении не подключён официальный API карточек Яндекс Видео.'});
 
-  const settled=await Promise.all(requests.map(async request=>({name:request.name,result:await Promise.allSettled([request.run]).then(x=>x[0])})));
+  // A blocked mobile network can leave a fetch pending forever; with a hard
+  // deadline every source settles, so the catalogue always renders.
+  const settled=await Promise.all(requests.map(async request=>({
+    name:request.name,
+    result:await Promise.allSettled([withDeadline(request.run,SOURCE_DEADLINE_MS,`${request.name} не ответил за ${Math.round(SOURCE_DEADLINE_MS/1000)} с`)]).then(x=>x[0]),
+  })));
   const successes=settled.filter(x=>x.result.status==='fulfilled');
   const failed=settled.filter(x=>x.result.status==='rejected');
-  if(requests.length&&!successes.length&&requests.some(request=>['AniList','MyAnimeList / Jikan','Kitsu'].includes(request.name)))throw failed[0]?.result.reason||new Error('Подключённые каталоги недоступны.');
+  // The bundled shelf can always fill an anime grid, so an unreachable
+  // metadata API must not turn the whole screen into an error.
+  const shelfEligible=!videoOnlyFilter&&!['Манга','Ранобэ','18+'].includes(filter);
+  if(!shelfEligible&&requests.length&&!successes.length&&requests.some(request=>['AniList','MyAnimeList / Jikan','Kitsu'].includes(request.name)))throw failed[0]?.result.reason||new Error('Подключённые каталоги недоступны.');
   const sourceResults=successes.map(x=>x.result.value);
   const items=[];
   const byMalId=new Map();
   const byTitle=new Map();
+  const otherMetadataAvailable=successes.some(entry=>['AniList','MyAnimeList / Jikan','Kitsu'].includes(entry.name));
   for(const item of sourceResults.flatMap(result=>result.items)){
     item.sources=[...new Set([...(item.sources||[]),item.source].filter(Boolean))];
     if(item.isAdult&&!adult&&filter!=='18+')continue;
     if(filter==='18+'&&!item.isAdult)continue;
     if(filter==='Ранобэ'&&item.type!=='Ранобэ')continue;
     if(filter==='Видео'&&item.mediaType!=='VIDEO')continue;
-    const match=item.mediaType==='VIDEO'?null:(item.malId&&byMalId.get(item.malId))||byTitle.get(`${item.mediaType}:${item.titleKey}`);
+    // AniLibria entries carry playback data, so they are merged into an
+    // existing card but never become the card itself (that would duplicate
+    // the same title across sources).
+    // Match on MAL id, shared title, or — for AniLibria entries that carry no
+    // MAL id — on the Russian title of an already-known card.
+    // AniLibria releases are attached ONLY to a card that tells the same story.
+    // The old fallback ("the only card without playback data") is what made
+    // every poster open «Я перевоплотился в гоблина»: the single AniLibria
+    // release was glued onto whichever card happened to come first.
+    const match=item.mediaType==='VIDEO'?null:(item.malId&&byMalId.get(item.malId))||byTitle.get(`${item.mediaType}:${item.titleKey}`)||(item.anilibriaId?byTitle.get(`Аниме:${normalizeTitle(item.russianTitle||'')}`):null)
+      ||(item.anilibriaId?items.find(existing=>existing.mediaType!=='VIDEO'&&isSameStory(item.russianTitle||item.title,existing)):null);
     if(match){
       match.sources=[...new Set([...(match.sources||[]),...(item.sources||[])])];
       match.streamingUrl ||= item.streamingUrl;
@@ -271,19 +379,74 @@ export async function searchCatalog({query='',filter='Все',adult=false,page=1
       if(!match.banner)match.banner=item.banner;
       if(!match.trailer)match.trailer=item.trailer;
       if(!match.genres?.length)match.genres=item.genres;
+      if(item.officialLinks?.length){
+        const seen=new Set((match.officialLinks||[]).map(link=>link.url));
+        match.officialLinks=[...(match.officialLinks||[]),...item.officialLinks.filter(link=>!seen.has(link.url))].slice(0,10);
+      }
+      if(!match.streamingEpisodes?.length)match.streamingEpisodes=item.streamingEpisodes||[];
+      if(!match.nextEpisode&&item.nextEpisode)match.nextEpisode=item.nextEpisode;
+      if(!match.totalEpisodes&&item.totalEpisodes)match.totalEpisodes=item.totalEpisodes;
+      if(match.shelf&&!match.cover&&item.cover)match.cover=item.cover;
+      if(item.source==='AniLibria'){
+        match.anilibriaId||=item.anilibriaId;
+        match.episodeList||=item.episodeList;
+        match.playable||=item.playable;
+        match.voice||=item.voice;
+        if(!match.russianTitle)match.russianTitle=item.russianTitle;
+      }
       if(item.malId)byMalId.set(item.malId,match);
       continue;
     }
+    // An AniLibria entry becomes its own card when it could not enrich an
+    // existing one — including during a search, where it is exactly the result
+    // the user asked for and the only card that can actually play.
+    if(item.anilibriaId&&otherMetadataAvailable&&!String(query||'').trim())continue;
     items.push(item);
     if(item.malId)byMalId.set(item.malId,item);
     byTitle.set(`${item.mediaType}:${item.titleKey}`,item);
   }
+  // Ask the Rust core how many distinct cards remain (dedupe by MAL id or
+  // folded title). The JS pass above already merged playback data into cards,
+  // so this only validates the result and gives the UI exact stats.
+  const mergeStats=mergeCatalogue(items);
+  if(mergeStats&&mergeStats.cards>0&&mergeStats.cards<items.length){
+    // Drop the duplicates the core identified, keeping the enriched survivors.
+    const seen=new Map();
+    for(const item of items){
+      const key=item.anilibriaId&&!item.malId?`al:${item.russianTitle}`:(item.malId?`mal:${item.malId}`:`title:${item.titleKey}:${item.mediaType}`);
+      const existing=seen.get(key);
+      if(!existing){seen.set(key,item);continue;}
+      // keep the card that knows more (playback data, richer metadata)
+      const score=entry=>(entry.anilibriaId?2:0)+(entry.source==='AniLibria'?0:1)+(entry.cover?1:0);
+      if(score(item)>score(existing))seen.set(key,item);
+    }
+    items.length=0;
+    items.push(...seen.values());
+  }
   items.sort((a,b)=>b.popularity-a.popularity);
+  // Last line of defence: if the metadata catalogues are unreachable (typical
+  // for RU mobile networks) the catalogue shows the bundled shelf instead of
+  // an empty screen. The shelf is clearly labelled and still opens the
+  // in-app player search.
+  // Fill the grid even when the live sources answered with only one or two
+  // titles: a nearly empty catalogue is indistinguishable from a broken app.
+  const shelfUsed=shelfEligible&&items.filter(item=>!item.shelf).length<SHELF_MIN_ITEMS;
+  if(shelfUsed){
+    // Skip a shelf card when the same title already arrived from a live source
+    // (live AniLibria entries carry no malId, so titles must be compared too).
+    const known=new Set(items.flatMap(item=>[item.id,item.malId].filter(Boolean)));
+    const knownTitles=new Set(items.map(item=>normalizeTitle(item.russianTitle||item.title)));
+    for(const item of offlineShelf()){
+      if(known.has(item.id)||known.has(item.malId))continue;
+      if(knownTitles.has(normalizeTitle(item.russianTitle||item.title)))continue;
+      items.push(item);
+    }
+  }
   const health=[...settled.map(x=>({name:x.name,status:x.result.status==='fulfilled'?'ok':'error',message:x.result.status==='rejected'?String(x.result.reason?.message||x.result.reason):''})),...skipped];
   if(filter==='18+')health.push({name:'MyAnimeList / Jikan',status:'skipped',message:'18+ запрашивается только из AniList после подтверждения возраста.'},{name:'Kitsu',status:'skipped',message:'Публичный API Kitsu не отдаёт NSFW без авторизации.'});
   return {
     items,hasNext:sourceResults.some(result=>result.hasNext),
-    sources:successes.map(x=>x.name),health,
+    sources:successes.map(x=>x.name),health,shelfUsed,mergeStats,
     warning:failed.length?`${failed.map(x=>`${x.name}: ${String(x.result.reason?.message||x.result.reason||'ошибка').slice(0,220)}`).join(' · ')}. Показаны результаты ответивших источников.`:'',
   };
 }
@@ -321,12 +484,14 @@ export async function findKitsuStreaming(item,signal) {
 }
 
 export const SOURCE_DETAILS=[
-  {name:'AniList',group:'catalog',description:'Каталог аниме, манги/ранобэ, рейтинги и связи между форматами. Только метаданные.',url:'https://anilist.co',api:ANILIST_URL},
+  {name:'AniList',group:'catalog',description:'Каталог аниме и манги, рейтинги, связи, официальные страницы (externalLinks) и прямые ссылки на серии официальных плееров (streamingEpisodes).',url:'https://anilist.co',api:ANILIST_URL},
   {name:'MyAnimeList / Jikan',group:'catalog',description:'Дополнительные карточки и поиск каталога MyAnimeList. Не предоставляет эпизоды.',url:'https://myanimelist.net',api:`${JIKAN_URL}/anime`},
   {name:'Kitsu',group:'catalog',description:'Каталог аниме и манги; иногда публикует официальные страницы сервисов просмотра.',url:'https://kitsu.io',api:`${KITSU_URL}/anime`},
+  {name:'AniLibria',group:'player',statusLabel:'Встроенный HLS',statusClass:'supported',description:'Русская озвучка и прямые HLS-ссылки на серии: видео воспроизводится внутри AniStream через hls.js, без перехода на сторонний сайт.',url:'https://anilibria.tv',api:'https://anilibria.top/api/v1/anime/releases/latest'},
+  {name:'Shikimori',group:'catalog',statusLabel:'Русские названия',statusClass:'supported',description:'Публичный API Shikimori даёт русские названия и лицензионные имена, поэтому поиск по RuTube/VK/YouTube идёт по правильному запросу.',url:'https://shikimori.one',api:'https://shikimori.one/api/animes'},
   {name:'YouTube',group:'player',statusLabel:'Нужен Data API key',statusClass:'limited',description:'При настроенном YouTube Data API key поиск видео по названию добавляется в каталог; ролики открываются в встроенном YouTube player.',url:'https://www.youtube.com'},
   {name:'VK Видео',group:'player',statusLabel:'VK ID OAuth',statusClass:'limited',description:'После авторизации через VK ID приложение запрашивает официальный video.search; доступ зависит от прав, разрешённых VK этому приложению.',url:'https://vk.com/video'},
-  {name:'RuTube',group:'player',statusLabel:'Embed-парсер',statusClass:'supported',description:'Распознаёт публичные ссылки RuTube и открывает встроенный плеер.',url:'https://rutube.ru'},
+  {name:'RuTube',group:'player',statusLabel:'Публичный API',statusClass:'supported',description:'Поиск видео через публичный API rutube.ru/api/video и встроенный плеер play/embed; не требует ключей и авторизации.',url:'https://rutube.ru'},
   {name:'Kodik',group:'player',statusLabel:'Парсер страницы плеера',statusClass:'limited',description:'Встраивает HTTPS-страницу плеера с домена Kodik; автоматическое сканирование каталога и извлечение потоков не выполняются.',url:'https://kodik.info'},
   {name:'Jitsu / Jutsu',group:'player',statusLabel:'Нет адаптера',statusClass:'limited',description:'В этой сборке нет подтверждённого официального API/embed-интерфейса для автопоиска и воспроизведения.',url:''},
   {name:'Amediateka',group:'player',statusLabel:'Официальный плеер',statusClass:'limited',description:'Встраивает только официальный HTTPS URL; может потребоваться подписка, вход и разрешение сервиса на iframe.',url:'https://www.amediateka.ru'},

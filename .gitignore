@@ -6,3 +6,7 @@ android/.gradle/
 android/local.properties
 android/app/build/
 android/app/anistream-signing.p12
+
+# Build outputs: APK and the OTA manifest now live in GitHub Releases
+releases/
+*.apk

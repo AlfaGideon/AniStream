@@ -1,0 +1,19 @@
+name: Manga Probe
+on:
+  workflow_dispatch:
+  push:
+    branches: [arena/fea58b73-anistream]
+    paths: ['scripts/probe-manga*.mjs']
+permissions:
+  contents: read
+  issues: write
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with: { node-version: '20' }
+      - env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: node scripts/probe-manga-cors.mjs

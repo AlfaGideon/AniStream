@@ -35,8 +35,13 @@ public class AppUpdaterPlugin extends Plugin {
         }
         try {
             URL parsed = new URL(rawUrl);
-            if (!"https".equals(parsed.getProtocol()) || !"raw.githubusercontent.com".equals(parsed.getHost())) {
-                call.reject("Разрешена загрузка только с raw.githubusercontent.com.");
+            String host = parsed.getHost() == null ? "" : parsed.getHost().toLowerCase();
+            String path = parsed.getPath() == null ? "" : parsed.getPath();
+            boolean githubRelease = "github.com".equals(host) && path.startsWith("/AlfaGideon/AniStream/releases/download/");
+            boolean rawContent = "raw.githubusercontent.com".equals(host) && path.startsWith("/AlfaGideon/AniStream/");
+            boolean releaseAsset = "objects.githubusercontent.com".equals(host);
+            if (!"https".equals(parsed.getProtocol()) || !(githubRelease || rawContent || releaseAsset)) {
+                call.reject("Разрешена загрузка только с официальной страницы релизов AniStream на GitHub.");
                 return;
             }
         } catch (Exception error) {

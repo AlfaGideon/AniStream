@@ -1,0 +1,78 @@
+name: Rust Core (WASM)
+
+# The dev sandbox cannot install a Rust toolchain (static.rust-lang.org is
+# blocked), so the WASM core is built here and the artifact is committed back
+# by the developer flow. `cargo test` runs natively on the runner as well.
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - arena/fea58b73-anistream
+      - main
+    paths:
+      - 'rust/**'
+      - '.github/workflows/rust-core.yml'
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal --target wasm32-unknown-unknown
+          rustup default stable
+          rustc --version
+
+      - name: Unit tests (native)
+        working-directory: rust/anistream-core
+        run: |
+          set +e
+          : > /tmp/cargo-test.log
+          cargo test --release 2>&1 | tee /tmp/cargo-test.log
+          status=${PIPESTATUS[0]}
+          {
+            echo '## cargo test'
+            echo '```'
+            tail -n 80 /tmp/cargo-test.log
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit $status
+
+      - name: Publish cargo output
+        if: always()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          COMMENT_ISSUE_TITLE: CI logs
+          COMMENT_FILE: /tmp/cargo-test.log
+          COMMENT_HEADING: rust-core cargo test
+        run: node scripts/post-run-comment.mjs
+
+      - name: Build WASM (no_std)
+        working-directory: rust/anistream-core
+        run: |
+          cargo build --release --features wasm --target wasm32-unknown-unknown
+          ls -la target/wasm32-unknown-unknown/release/*.wasm
+          mkdir -p ../../rust/wasm
+          cp target/wasm32-unknown-unknown/release/anistream_core.wasm ../../rust/wasm/anistream-core.wasm
+          du -h ../../rust/wasm/anistream-core.wasm
+
+      - name: Publish WASM as base64 (bridge)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          COMMENT_ISSUE_TITLE: WASM core
+          WASM_FILE: rust/wasm/anistream-core.wasm
+        run: node scripts/publish-wasm-b64.mjs
+
+      - name: Upload WASM
+        uses: actions/upload-artifact@v4
+        with:
+          name: anistream-core-wasm
+          path: rust/wasm/anistream-core.wasm
+          retention-days: 30

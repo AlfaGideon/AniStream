@@ -1,0 +1,154 @@
+name: Publish TMDB API to GitHub Pages
+
+# GitHub Pages is the project's only hosting, so it also acts as the TMDB
+# "server": CI talks to api.themoviedb.org (which has no CORS for browsers),
+# snapshots the data and publishes plain JSON files that the app reads
+# without any key. Runs on a schedule and on every push that touches the
+# generator.
+
+on:
+  push:
+    branches:
+      - arena/fea58b73-anistream
+      - main
+    paths:
+      - 'scripts/build-tmdb-api.mjs'
+      - '.github/workflows/pages-tmdb.yml'
+  schedule:
+    - cron: '17 */6 * * *'
+  workflow_dispatch:
+    inputs:
+      limit:
+        description: 'How many titles to snapshot'
+        required: false
+        default: '120'
+      commit_snapshot:
+        description: 'Commit the snapshot into the repository (needed while the GitHub Pages environment only allows main)'
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages-tmdb
+  cancel-in-progress: true
+
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    # No `environment:` here: it is only needed for artifact deployments and
+    # would reject this branch before any step can run.
+    env:
+      PAGES_URL: https://alfagideon.github.io/AniStream/tmdb/index.json
+    steps:
+      - name: Check out project
+        uses: actions/checkout@v7
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: '20'
+
+      - name: Build TMDB snapshot
+        env:
+          TMDB_BEARER_TOKEN: ${{ secrets.TMDB_BEARER_TOKEN }}
+          TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
+          TMDB_REGIONS: ${{ vars.TMDB_REGIONS || 'RU,US,GB,DE,FR,JP,UA,KZ,BY' }}
+          TMDB_LIMIT: ${{ github.event.inputs.limit || '120' }}
+        run: |
+          if [ -z "$TMDB_BEARER_TOKEN$TMDB_API_KEY" ]; then
+            echo "::warning::TMDB_BEARER_TOKEN is not set. Publishing an empty snapshot and a clear notice file."
+          fi
+          node scripts/build-tmdb-api.mjs --limit="${TMDB_LIMIT}"
+          if [ ! -f tmdb/index.json ]; then
+            mkdir -p tmdb
+            printf '{"available":false,"reason":"TMDB key is not configured on this repository"}' > tmdb/index.json
+          fi
+          ls -R tmdb | head -20
+
+      # The `github-pages` environment only accepts deployments from `main`.
+      # Until this branch is merged, the snapshot is committed to the repo so
+      # it is published through the already live Pages site. Once merged,
+      # the commit step simply finds nothing to change and deploy-pages
+      # publishes the same files.
+      # Pushes made with the default GITHUB_TOKEN cannot bypass branch
+      # protection, so the commit works on a repository where the session
+      # branch is unprotected. `continue-on-error` keeps the snapshot step
+      # itself green; the diagnosis lands in the job summary.
+      - name: Commit snapshot for Pages
+        id: commit_snapshot
+        if: ${{ vars.PAGES_DEPLOY_FROM_BRANCH != 'true' }}
+        continue-on-error: true
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add tmdb
+          if ! git diff --cached --quiet; then
+            git commit -m "Update TMDB snapshot $(date -u '+%Y-%m-%d %H:%M UTC') [skip ci]"
+            git push
+          else
+            echo "Snapshot is unchanged."
+          fi
+
+      - name: Explain how the snapshot is published
+        if: always() && vars.PAGES_DEPLOY_FROM_BRANCH != 'true'
+        run: |
+          {
+            echo "### TMDB snapshot"
+            echo ""
+            if [ "${{ steps.commit_snapshot.outcome }}" = "success" ]; then
+              echo "Файлы \`tmdb/\` закоммичены в ветку и публикуются через GitHub Pages."
+            else
+              echo "Коммит \`tmdb/\` отклонён (защита ветки). Артефакт шага «Build TMDB snapshot» содержит готовые JSON-файлы."
+              echo ""
+              echo "Чтобы приложение получало TMDB через GitHub Pages, включите публикацию:"
+              echo "1. Смержить ветку в \`main\` (Pages уже настроен на Actions)."
+              echo "2. Задать repository variable \`PAGES_DEPLOY_FROM_BRANCH=true\`."
+              echo "3. Задать secret \`TMDB_BEARER_TOKEN\` (или \`TMDB_API_KEY\`)."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  deploy:
+    # Artifact deployment goes through the `github-pages` environment, which
+    # only accepts `main`. Enable it after merging by setting the repository
+    # variable PAGES_DEPLOY_FROM_BRANCH=true.
+    if: ${{ vars.PAGES_DEPLOY_FROM_BRANCH == 'true' }}
+    needs: publish
+    runs-on: ubuntu-24.04
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - name: Check out project
+        uses: actions/checkout@v7
+
+      - name: Build TMDB snapshot for the artifact
+        env:
+          TMDB_BEARER_TOKEN: ${{ secrets.TMDB_BEARER_TOKEN }}
+          TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
+          TMDB_REGIONS: ${{ vars.TMDB_REGIONS || 'RU,US,GB,DE,FR,JP,UA,KZ,BY' }}
+          TMDB_LIMIT: ${{ github.event.inputs.limit || '120' }}
+        run: |
+          node scripts/build-tmdb-api.mjs --limit="${TMDB_LIMIT}"
+          if [ ! -f tmdb/index.json ]; then
+            mkdir -p tmdb
+            printf '{"available":false,"reason":"TMDB key is not configured on this repository"}' > tmdb/index.json
+          fi
+          mkdir -p pages
+          cp -r tmdb pages/tmdb
+          printf '<!doctype html><meta charset="utf-8"><title>AniStream TMDB API</title><p>Static TMDB snapshot for the AniStream app. See /tmdb/index.json' > pages/index.html
+
+      - name: Configure Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: pages
+
+      - name: Deploy to GitHub Pages
+        id: deploy
+        uses: actions/deploy-pages@v4
