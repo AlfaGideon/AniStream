@@ -227,3 +227,12 @@ if (typeof releaseId === 'number') {
   console.log('fields:', (report.episodeFields || []).join(','));
   console.log('hls:', report.hlsUrl);
 }
+
+// --- Fifth pass: is the CDN manifest readable (CORS for hls.js)? -------------
+const manifestUrl = report.hlsUrl || 'https://cache.libria.fun/';
+const manifest = await probe('v1.hlsManifest', manifestUrl, { expect: 'text' });
+report.results.push(manifest);
+report.manifestCors = manifest.cors;
+report.manifestHead = typeof manifest.body === 'string' ? manifest.body.split('\n').slice(0, 8) : null;
+await writeFile(`${OUT}/report.json`, `${JSON.stringify(report, null, 2)}\n`);
+console.log('manifest cors:', JSON.stringify(manifest.cors), 'status', manifest.status);
