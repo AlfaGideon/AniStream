@@ -19,7 +19,7 @@ const RUTUBE_QUERY = process.env.PROBE_RUTUBE_QUERY || 'атака титано�
 function sample(json) {
   if (!json || typeof json !== 'object') return json;
   if (Array.isArray(json)) return json.slice(0, 2).map(sample);
-  const keys = ['id', 'names', 'name', 'year', 'type', 'episodes', 'player', 'pagination', 'posters', 'description', 'genres', 'members', 'remote_ids', 'age_rating', 'list', 'results', 'title', 'duration', 'thumbnail_url', 'author', 'embed_url', 'video_url', 'hls', 'season', 'total_page', 'query', 'description_short'];
+  const keys = ['id', 'names', 'name', 'year', 'type', 'episodes', 'player', 'pagination', 'posters', 'description', 'genres', 'members', 'remote_ids', 'age_rating', 'list', 'results', 'title', 'duration', 'thumbnail_url', 'author', 'embed_url', 'video_url', 'hls', 'season', 'total_page', 'query', 'description_short', 'data', 'meta', 'message', 'poster', 'image', 'alias', 'is_ongoing', 'episodes_total'];
   const out = {};
   for (const key of keys) {
     if (json[key] === undefined) continue;
@@ -180,3 +180,28 @@ await writeFile(`${OUT}/report.json`, `${JSON.stringify(report, null, 2)}\n`);
 await writeFile(`${OUT}/summary.md`, `${summary.join('\n')}\n`);
 const failed = report.results.filter(result => !result.ok).length;
 console.log(`\nReport written to ${OUT}/report.json (${failed} endpoint(s) not OK)`);
+
+// --- Third pass: learn the real v1 route shapes ------------------------------
+const shape = [];
+const v1c = 'https://anilibria.top/api/v1';
+for (const [name, url] of [
+  ['v1.releaseFront', `${v1c}/anime/releases/${releaseId}`],
+  ['v1.releaseAlt', `${v1c}/anime/releases/${releaseId}/episodes`],
+  ['v1.releaseCode', `${v1c}/anime/release/frieren`],
+  ['v1.searchAlt', `${v1c}/anime/catalog/releases?search=${encodeURIComponent(SEARCH)}&limit=2`],
+  ['v1.catalogDeep', `${v1c}/anime/catalog/releases?limit=1&page=1`],
+  ['v1.releaseByCode2', `${v1c}/anime/releases/frieren`],
+]) shape.push(await probe(name, url));
+
+// The catalog list is paginated as {data, meta}; sample the nested release.
+const catalogShape = shape.find(x => x.name === 'v1.catalogDeep');
+report.catalogKeys = catalogShape?.body?.__keys;
+if (catalogShape?.ok) {
+  const raw = await probe('v1.catalogRaw', `${v1c}/anime/catalog/releases?limit=1&page=1`);
+  report.catalogMeta = raw.body?.meta;
+  report.catalogFirstKeys = raw.body?.data?.[0] ? Object.keys(raw.body.data[0]).slice(0, 40) : null;
+  report.catalogFirst = raw.body?.data?.[0] || null;
+}
+report.results.push(...shape);
+await writeFile(`${OUT}/report.json`, `${JSON.stringify(report, null, 2)}\n`);
+console.log('shape pass:', shape.map(x => `${x.name}=${x.status}`).join(' '));
