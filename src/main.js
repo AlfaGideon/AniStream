@@ -9,6 +9,7 @@ import { fetchTmdbFeed, fetchTmdbTitle } from './tmdb.js';
 import { fetchAnilibriaTitle, findAnilibriaMatches, rankMatches } from './anilibria.js';
 import { findRutubeEpisodes } from './catalog.js';
 import { offlineShelf } from './offline-shelf.js';
+import { loadRustCore } from './rust-core.js';
 import { connectVk, disconnectVk, getVkAccessToken, refreshVkAccessToken, initializeVkAuth, isVkConnected } from './vk-auth.js';
 import { App as CapacitorApp } from '@capacitor/app';
 
@@ -258,7 +259,8 @@ function bind() {
     state.filter=state.page==='manga'?'Манга':state.page==='home'?'Аниме':'Все';
     if (state.page==='saved') { state.loading=false; state.error=''; render(); }
     else loadCatalog(true);
-loadTmdbFeed();
+loadRustCore().catch(()=>{});
+  loadTmdbFeed();
     window.scrollTo({top:0,behavior:'smooth'});
   }));
   document.querySelectorAll('[data-open]').forEach(el=>el.addEventListener('click',e=>{e.stopPropagation();const item=findItem(el.dataset.open);if(item){if(item.mediaType==='VIDEO'){state.modal={type:'watch',item};state.providerLinks=[];state.providerStatus='done';state.providerError='';state.providerEmbed=null;state.vkSearchOpen=false;saveProgressEntry(item.id);render();}else{state.modal={type:'title',item};state.providerLinks=[];render();loadProviderLinks(item);loadTmdbProviders(item);}}}));

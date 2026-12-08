@@ -126,7 +126,9 @@ test('surfaces the API error message instead of an empty card', async t => {
   await assert.rejects(fetchAnilibriaTitle(1), /Release not found/);
 });
 
-test('ranks an exact Russian title above a fuzzy match', () => {
+test('ranks an exact Russian title above a fuzzy match (Rust core when loaded)', async () => {
+  const { loadRustCore } = await import('./rust-core.js');
+  await loadRustCore();
   const matches = [
     { russianTitle: 'Магическая битва: Фильм', alt: 'Jujutsu Kaisen 0' },
     { russianTitle: 'Магическая битва', alt: 'Jujutsu Kaisen' },

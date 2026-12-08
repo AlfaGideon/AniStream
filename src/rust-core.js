@@ -6,9 +6,17 @@
 // cannot be instantiated (old artifact, WASM disabled in an exotic WebView),
 // the pure-JS fallbacks below keep the app working.
 
-import wasmUrl from '../rust/wasm/anistream-core.wasm?url';
+// Resolved by Vite (and by the test runner, which loads the bytes from disk).
+// `?url` keeps the 5.6 KiB module out of the JS bundle.
+const wasmUrl = import.meta.url.includes('/src/')
+  ? new URL('../rust/wasm/anistream-core.wasm', import.meta.url).href
+  : new URL('../rust/wasm/anistream-core.wasm?url', import.meta.url).href;
 
-const SCRATCH = 65536; // must match const SCRATCH in lib.rs
+// Memory layout for calls: inputs at 8192+, destination buffer at 2048.
+const DST = 2048;
+const DST_CAP = 1024;
+const INPUT_A = 4096;
+const INPUT_B = 8192;
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder('utf-8');
 
@@ -19,17 +27,28 @@ let failed = false;
 /** Instantiate the module once. Resolves to null when WASM is unavailable. */
 export async function loadRustCore() {
   if (instance || failed) return instance;
+  if (typeof window !== 'undefined') window.__rustCoreState = 'loading';
   if (typeof WebAssembly === 'undefined') { failed = true; return null; }
   try {
     // Instantiate from the URL so no giant base64 string ends up in the bundle.
-    const response = await fetch(wasmUrl);
-    const bytes = await response.arrayBuffer();
+    // Node (tests) has no fetchable URL here, so fall back to reading the file.
+    let bytes;
+    if (/\?url$/.test(wasmUrl) || /^https?:/.test(wasmUrl) && import.meta.url.includes('/assets/')) {
+      const response = await fetch(wasmUrl);
+      bytes = await response.arrayBuffer();
+    } else {
+      const { readFile } = await import('node:fs/promises');
+      const { fileURLToPath } = await import('node:url');
+      bytes = await readFile(fileURLToPath(wasmUrl.replace('?url', '')));
+    }
     const { instance: created } = await WebAssembly.instantiate(bytes, {});
     instance = created.exports;
     memory = () => new Uint8Array(instance.memory.buffer);
+    if (typeof window !== 'undefined') window.__rustCoreState = 'ready';
     return instance;
   } catch {
     failed = true;
+    if (typeof window !== 'undefined') window.__rustCoreState = 'unavailable';
     return null;
   }
 }
@@ -48,14 +67,14 @@ function putString(value, offset = 0) {
 
 function readScratch(length) {
   const view = memory();
-  return textDecoder.decode(view.subarray(0, length));
+  return textDecoder.decode(view.subarray(DST, DST + length));
 }
 
 /** Lowercase/punctuation-free title key, e.g. "Атака Титанов!" -> "атака титанов". */
 export function normalizeTitle(value) {
   if (!instance) return jsNormalizeTitle(value);
-  const [ptr, len] = putString(value, SCRATCH - 2048);
-  const written = instance.normalize_title(ptr, len);
+  const [ptr, len] = putString(value, INPUT_B);
+  const written = instance.normalize_title_into(ptr, len, DST, DST_CAP);
   if (written <= 0) return '';
   return readScratch(written);
 }
@@ -63,8 +82,8 @@ export function normalizeTitle(value) {
 /** True when two titles mean the same thing. */
 export function sameTitle(a, b) {
   if (!instance) return normalizeTitle(a) === normalizeTitle(b);
-  const [aPtr, aLen] = putString(a, SCRATCH - 4096);
-  const [bPtr, bLen] = putString(b, SCRATCH - 2048);
+  const [aPtr, aLen] = putString(a, INPUT_A);
+  const [bPtr, bLen] = putString(b, INPUT_B);
   return instance.same_title(aPtr, aLen, bPtr, bLen) === 1;
 }
 
@@ -78,8 +97,8 @@ export function scoreMatch(query, title) {
     if (t.startsWith(q)) return 1;
     return t.includes(q) ? 2 : 3;
   }
-  const [qPtr, qLen] = putString(query, SCRATCH - 4096);
-  const [tPtr, tLen] = putString(title, SCRATCH - 2048);
+  const [qPtr, qLen] = putString(query, INPUT_A);
+  const [tPtr, tLen] = putString(title, INPUT_B);
   return instance.score_match(qPtr, qLen, tPtr, tLen);
 }
 
@@ -97,7 +116,7 @@ export function pickQuality({ hls_1080, hls_720, hls_480 } = {}) {
 /** True when a URL points at an HLS manifest. */
 export function looksLikeHls(url) {
   if (!instance) return /\.m3u8(?:$|[?#])/i.test(String(url || ''));
-  const [ptr, len] = putString(url, SCRATCH - 2048);
+  const [ptr, len] = putString(url, INPUT_B);
   return instance.looks_like_hls(ptr, len) === 1;
 }
 
@@ -107,7 +126,7 @@ export function parseEpisodeNumber(label) {
     const match = String(label || '').match(/\d+/);
     return match ? Number(match[0]) : 0;
   }
-  const [ptr, len] = putString(label, SCRATCH - 2048);
+  const [ptr, len] = putString(label, INPUT_B);
   return instance.parse_episode_number(ptr, len);
 }
 
@@ -115,10 +134,10 @@ export function parseEpisodeNumber(label) {
 export function countPlayable(episodes = []) {
   if (!instance) return episodes.filter(episode => episode?.hls).length;
   const flags = Uint8Array.from(episodes, episode => (episode?.hls ? 1 : 0));
-  const ptr = SCRATCH - flags.length - 16;
-  if (ptr < 0) return episodes.filter(episode => episode?.hls).length;
-  memory().set(flags, ptr);
-  return instance.count_playable(ptr, flags.length);
+  // Flags go to the input area, away from the destination buffer.
+  if (flags.length > INPUT_A - INPUT_B) return episodes.filter(episode => episode?.hls).length;
+  memory().set(flags, INPUT_B);
+  return instance.count_playable(INPUT_B, flags.length);
 }
 
 // ---- pure-JS fallbacks (identical semantics, used before/without wasm) ----

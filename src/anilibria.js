@@ -17,6 +17,7 @@
 // Android WebView (where CapacitorHttp is used anyway).
 
 import { requestJson, firstWorking } from './http.js';
+import { pickQuality, scoreMatch, normalizeTitle } from './rust-core.js';
 
 const SITE = 'https://anilibria.top';
 const API_BASES = [
@@ -51,12 +52,11 @@ function cachedNonEmpty(key, run) {
   return value;
 }
 
-/** Ordered episode qualities actually present on an episode. */
+const QUALITY_LABEL = { 1: '1080p', 2: '720p', 3: '480p', 0: '' };
+
+/** Ordered episode qualities actually present on an episode (Rust core). */
 export function episodeQuality(episode) {
-  if (episode?.hls_1080) return '1080p';
-  if (episode?.hls_720) return '720p';
-  if (episode?.hls_480) return '480p';
-  return '';
+  return QUALITY_LABEL[pickQuality(episode || {})] ?? '';
 }
 
 /** Best playable HLS URL of an episode (or '' when there is none). */
@@ -107,7 +107,7 @@ export function mapAnilibriaRelease(release) {
     trailer: null,
     relations: [],
     popularity: Number(release.year || 0) * 10 + totalEpisodes,
-    titleKey: title.toLowerCase(),
+    titleKey: normalizeTitle(title),
     playable: episodes.some(episode => Boolean(episodeHls(episode))),
     episodeList: episodes.map((episode, index) => ({
       number: Number(episode.ordinal) || index + 1,
@@ -187,16 +187,14 @@ export async function fetchAnilibriaTitle(id, { signal } = {}) {
 
 /** Ranks search results against the requested title. */
 export function rankMatches(matches, title) {
-  const needle = String(title || '').trim().toLowerCase();
+  const needle = String(title || '').trim();
   if (!needle) return matches;
-  const score = item => {
-    const ru = String(item.russianTitle || '').toLowerCase();
-    const en = String(item.alt || '').toLowerCase();
-    if (ru === needle || en === needle) return 0;
-    if (ru.startsWith(needle) || en.startsWith(needle)) return 1;
-    if (ru.includes(needle) || en.includes(needle)) return 2;
-    return 3;
-  };
+  // Ranking runs in the Rust core (scoreMatch: 0 exact, 1 prefix, 2 substring),
+  // with a pure-JS fallback when WebAssembly is unavailable.
+  const score = item => Math.min(
+    scoreMatch(needle, item.russianTitle || ''),
+    scoreMatch(needle, item.alt || ''),
+  );
   return [...matches].sort((a, b) => score(a) - score(b));
 }
 
