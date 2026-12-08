@@ -81,7 +81,7 @@ impl Catalog {
         }
     }
 
-    fn text(&self, handle: usize) -> &str {
+    pub fn text(&self, handle: usize) -> &str {
         core::str::from_utf8(self.pool.get(handle)).unwrap_or("")
     }
 
@@ -136,6 +136,67 @@ impl Catalog {
     }
 
     pub fn release_count(&self) -> usize { self.releases.len() }
+
+    /// Drops the parsed releases while keeping the string pool intact.
+    pub fn len_reset(&mut self) {
+        self.releases = Vec::with_capacity(1);
+        self.episodes = Vec::with_capacity(8);
+    }
+
+    /// True when at least one episode of the card carries an HLS link.
+    pub fn any_playable(&self) -> bool {
+        self.releases.as_slice().iter().any(|release| self.playable(release))
+    }
+
+    /// Writes only the `[episode, ...]` array of the first parsed release.
+    pub fn write_episodes(&self, out: &mut Vec<u8>) {
+        out.push(b'[');
+        let mut first = true;
+        for release in self.releases.as_slice().iter() {
+            for index in 0..release.episodes_len {
+                if let Some(episode) = self.episodes.get(release.episodes_start + index) {
+                    if !first { out.push(b','); }
+                    first = false;
+                    out.push(b'{');
+                    push_key(out, b"number");
+                    write_num(out, episode.number as u64);
+                    sep(out);
+                    push_key(out, b"title");
+                    push_escaped(out, self.text(episode.name));
+                    sep(out);
+                    push_key(out, b"hls");
+                    push_escaped(out, self.best_hls(episode));
+                    sep(out);
+                    push_key(out, b"q1080");
+                    push_escaped(out, self.text(episode.hls_1080));
+                    sep(out);
+                    push_key(out, b"q720");
+                    push_escaped(out, self.text(episode.hls_720));
+                    sep(out);
+                    push_key(out, b"q480");
+                    push_escaped(out, self.text(episode.hls_480));
+                    out.push(b'}');
+                }
+            }
+        }
+        out.push(b']');
+    }
+
+    /// Case-insensitive "contains" over an interned string (age labels).
+    pub fn text_contains(&self, handle: usize, needle: &str) -> bool {
+        let haystack = self.text(handle).as_bytes();
+        let needle = needle.as_bytes();
+        if needle.len() > haystack.len() { return false; }
+        for start in 0..=haystack.len() - needle.len() {
+            if haystack[start..start + needle.len()].eq_ignore_ascii_case(needle) { return true; }
+        }
+        false
+    }
+
+    /// Adds a string to the pool (used by the detail parser).
+    pub fn intern(&mut self, text: &str) -> usize {
+        self.pool.intern(text)
+    }
 
     fn playable(&self, release: &Release) -> bool {
         for index in 0..release.episodes_len {
@@ -238,6 +299,21 @@ impl Catalog {
         }
         ""
     }
+}
+
+/// Prefixes a relative AniLibria path with the site origin into `buffer`.
+/// Returns the number of bytes written (no_std friendly, no allocation).
+pub fn prefix_origin(path: &str, buffer: &mut [u8]) -> usize {
+    let prefix = b"https://anilibria.top";
+    let mut written = 0usize;
+    for byte in prefix.iter() {
+        if written < buffer.len() { buffer[written] = *byte; written += 1; }
+    }
+    if !path.starts_with('/') && written < buffer.len() { buffer[written] = b'/'; written += 1; }
+    for byte in path.as_bytes() {
+        if written < buffer.len() { buffer[written] = *byte; written += 1; }
+    }
+    written
 }
 
 /// Prefixes a relative AniLibria path with the site origin (no_std friendly).

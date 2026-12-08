@@ -17,7 +17,7 @@
 // Android WebView (where CapacitorHttp is used anyway).
 
 import { requestJson, firstWorking } from './http.js';
-import { pickQuality, scoreMatch, normalizeTitle, parseAnilibriaCards } from './rust-core.js';
+import { pickQuality, scoreMatch, normalizeTitle, parseAnilibriaCards, parseAnilibriaDetail } from './rust-core.js';
 
 const SITE = 'https://anilibria.top';
 const API_BASES = [
@@ -237,12 +237,37 @@ export function fromRustCard(card) {
 }
 
 /** One release with its playable episode list. */
-export async function fetchAnilibriaTitle(id, { signal } = {}) {
+export async function fetchAnilibriaTitle(id, { signal, query = '' } = {}) {
+  // Without an id the release is located by title, so a freshly loaded card can
+  // be checked (and enriched) before the user opens it.
+  if (!Number.isFinite(Number(id)) && String(query || '').trim()) {
+    const matches = await findAnilibriaMatches(query, { signal });
+    const best = rankMatches(matches, query)[0];
+    if (!best?.anilibriaId) throw new Error(`AniLibria не нашла «${query}»`);
+    return fetchAnilibriaTitle(best.anilibriaId, { signal });
+  }
   const numeric = Number(id);
   if (!Number.isFinite(numeric)) throw new Error('Некорректный id AniLibria');
   const key = `title:${numeric}`;
   return cachedNonEmpty(key, async () => {
     const payload = await call(`/anime/releases/${numeric}`, {}, { signal });
+    // The Rust core parses the full release (description, genres, voice team,
+    // rating) and writes the card JSON; JS only maps it to the app shape.
+    const fromCore = parseAnilibriaDetail(payload);
+    if (fromCore) {
+      const card = fromRustCard(fromCore);
+      return {
+        ...card,
+        // Detail-only fields the catalogue writer does not carry.
+        description: fromCore.description || card.description,
+        genres: fromCore.genres || card.genres,
+        voice: fromCore.voice || [],
+        studio: fromCore.studio || '',
+        ageLabel: fromCore.ageLabel || '',
+        rating: fromCore.rating && fromCore.rating !== '—' ? fromCore.rating : card.rating,
+        totalEpisodes: fromCore.totalEpisodes || card.totalEpisodes,
+      };
+    }
     const item = mapAnilibriaRelease(payload);
     if (!item) throw new Error('Тайтл AniLibria не найден');
     return item;

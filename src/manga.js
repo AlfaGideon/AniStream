@@ -10,6 +10,7 @@
 //     and is occasionally down, so `uploads.mangadex.org` is kept as a fallback.
 
 import { requestJson, withDeadline } from './http.js';
+import { buildMangaPages } from './rust-core.js';
 
 const API = 'https://api.mangadex.org';
 const UPLOADS = 'https://uploads.mangadex.org';
@@ -167,6 +168,11 @@ export async function fetchChapterPages(chapterId, { signal, dataSaver = false }
   if (!chapterId) return { pages: [], baseUrl: '' };
   return cached(`pages:${chapterId}:${dataSaver}`, async () => {
     const payload = await api(`/at-home/server/${chapterId}`, { signal });
+    // Page URLs are assembled in the Rust core (one pass, no per-page JS work).
+    const fromCore = buildMangaPages(payload, { dataSaver });
+    if (fromCore?.pages?.length) {
+      return { baseUrl: payload?.baseUrl || '', hash: payload?.chapter?.hash || '', pages: fromCore.pages };
+    }
     const base = payload?.baseUrl || '';
     const hash = payload?.chapter?.hash || '';
     const files = (dataSaver ? payload?.chapter?.dataSaver : payload?.chapter?.data) || [];

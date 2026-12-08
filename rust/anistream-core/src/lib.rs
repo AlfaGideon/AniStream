@@ -17,6 +17,8 @@
 //!   looks_like_hls(ptr, len) -> 1 | 0
 //!   parse_episode_number(ptr, len) -> number | 0
 //!   count_playable(ptr, len) -> count
+//!   anilibria_detail(json_ptr, len, dst, cap) -> written_len
+//!   manga_pages(json_ptr, len, dst, cap, data_saver) -> written_len
 
 #![cfg_attr(feature = "wasm", no_std)]
 
@@ -26,8 +28,10 @@ fn panic(_info: &core::panic::PanicInfo) -> ! {
     loop {}
 }
 
+pub mod detail;
 pub mod json;
 pub mod merge;
+pub mod reader;
 pub mod release;
 pub mod vec;
 
@@ -53,7 +57,7 @@ fn ascii_lower(byte: u8) -> u8 {
 
 #[no_mangle]
 pub extern "C" fn abi_version() -> i32 {
-    2
+    3
 }
 
 /// Writes the normalized key of a title into `dst` and returns its length.
@@ -354,6 +358,78 @@ pub extern "C" fn anilibria_cards(src_ptr: *const u8, src_len: usize, dst_ptr: *
     catalog.write(&mut out);
     let written = out.len();
     if written >= dst_cap { return -2; }
+    written as i32
+}
+
+/// Parses ONE full AniLibria release into the card the title screen needs.
+///
+/// `/anime/releases/{id}` returns description, genres, voice team, age rating,
+/// studio and the episode list; the catalogue endpoint does not. Running this
+/// in the core keeps the per-tap string work (HTML stripping, JSON escaping)
+/// out of JS. Returns bytes written, or a negative code:
+///   -1 invalid JSON, -2 output buffer too small, -3 not a release object.
+#[no_mangle]
+pub extern "C" fn anilibria_detail(src_ptr: *const u8, src_len: usize, dst_ptr: *mut u8, dst_cap: usize) -> i32 {
+    if src_len == 0 || dst_ptr.is_null() || dst_cap == 0 {
+        return -1;
+    }
+    vec::reset();
+    let source = match core::str::from_utf8(slice(src_ptr, src_len)) {
+        Ok(text) => text,
+        Err(_) => return -1,
+    };
+    let json = match json::Json::parse(source) {
+        Some(parsed) => parsed,
+        None => return -1,
+    };
+    let root = 1usize;
+    let node = if json.kind(root) == json::Kind::Object && json.path(root, "data") != json::NONE {
+        json.path(root, "data")
+    } else {
+        root
+    };
+    let mut detail = detail::Detail::new();
+    if !detail.parse(node, &json) {
+        return -3;
+    }
+    let mut out = vec::Vec::from_raw(dst_ptr, dst_cap);
+    detail.write(&mut out);
+    let written = out.len();
+    if written >= dst_cap {
+        return -2;
+    }
+    written as i32
+}
+
+/// Turns a MangaDex at-home response into absolute page URLs.
+///
+/// Input: `{ baseUrl, chapter: { hash, data, dataSaver } }`, `data_saver` != 0
+/// picks the lighter images. Output: `{ count, pages:[{index,url,fallback}] }`.
+/// Returns bytes written, or -1 invalid JSON, -2 buffer too small.
+#[no_mangle]
+pub extern "C" fn manga_pages(src_ptr: *const u8, src_len: usize, dst_ptr: *mut u8, dst_cap: usize, data_saver: i32) -> i32 {
+    if src_len == 0 || dst_ptr.is_null() || dst_cap == 0 {
+        return -1;
+    }
+    vec::reset();
+    let source = match core::str::from_utf8(slice(src_ptr, src_len)) {
+        Ok(text) => text,
+        Err(_) => return -1,
+    };
+    let json = match json::Json::parse(source) {
+        Some(parsed) => parsed,
+        None => return -1,
+    };
+    let mut chapter = reader::Chapter::new();
+    if !chapter.parse(1, &json, data_saver != 0) {
+        return -1;
+    }
+    let mut out = vec::Vec::from_raw(dst_ptr, dst_cap);
+    chapter.write(&mut out);
+    let written = out.len();
+    if written >= dst_cap {
+        return -2;
+    }
     written as i32
 }
 

@@ -17,10 +17,19 @@ test('the player modal never renders a <video> stage for a manga card', () => {
   assert.match(source, /\$\{isMangaCard\?'':`<div class="owned-player">/);
 });
 
-test('the grid keeps only openable cards when playableOnly is on', () => {
+test('the grid hides only cards that are proven unopenable', () => {
   assert.match(source, /state\.settings\.playableOnly !== false/);
-  assert.match(source, /if \(item\.mediaType === 'MANGA'\) return item\.readable !== false;/);
-  assert.match(source, /item\.playable \|\| \(item\.episodeList \|\| \[\]\)\.some\(episode => episode\?\.hls\)/);
+  // A card whose episodes are not resolved yet must stay visible: hiding it
+  // emptied the whole catalogue (bundled shelf included).
+  assert.match(source, /return item\.unplayable !== true;/);
+  assert.match(source, /if \(item\.mediaType === 'MANGA'\) return item\.readable !== false && item\.unplayable !== true;/);
+  assert.doesNotMatch(source, /return item\.playable \|\| \(item\.episodeList/);
+});
+
+test('playability is confirmed in the background, never guessed', () => {
+  assert.match(source, /async function verifyPlayability\(items\)/);
+  assert.match(source, /item\.unplayable=true/);
+  assert.match(source, /target\.episodeList=full\.episodeList;target\.playable=true/);
 });
 
 test('the manga page uses its own source instead of metadata-only catalogues', () => {

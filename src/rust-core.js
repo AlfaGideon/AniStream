@@ -156,6 +156,54 @@ export function parseAnilibriaCards(payload, { maxCards = 0 } = {}) {
 }
 
 /**
+ * Parses ONE full AniLibria release (`/anime/releases/{id}`) in Rust: title,
+ * description with HTML stripped, genres, voice team, studio, age rating and
+ * the whole episode list. Returns null when wasm is unavailable so the caller
+ * can fall back to the JS mapper.
+ */
+export function parseAnilibriaDetail(payload) {
+  if (!instance) return null;
+  const text = typeof payload === 'string' ? payload : JSON.stringify(payload);
+  const encoded = textEncoder.encode(text);
+  const inputPtr = 65536;
+  const outputPtr = 1024 * 1024;
+  const outputCap = 512 * 1024;
+  const view = memory();
+  if (inputPtr + encoded.length > view.length) return null;
+  view.set(encoded, inputPtr);
+  const written = instance.anilibria_detail(inputPtr, encoded.length, outputPtr, outputCap);
+  if (written <= 0) return null;
+  try {
+    return JSON.parse(textDecoder.decode(memory().subarray(outputPtr, outputPtr + written)));
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Turns a MangaDex at-home response into absolute page URLs in Rust.
+ * Returns `{ count, pages: [{ index, url, fallback }] }` or null without wasm.
+ */
+export function buildMangaPages(payload, { dataSaver = false } = {}) {
+  if (!instance) return null;
+  const text = typeof payload === 'string' ? payload : JSON.stringify(payload);
+  const encoded = textEncoder.encode(text);
+  const inputPtr = 65536;
+  const outputPtr = 1024 * 1024;
+  const outputCap = 768 * 1024;
+  const view = memory();
+  if (inputPtr + encoded.length > view.length) return null;
+  view.set(encoded, inputPtr);
+  const written = instance.manga_pages(inputPtr, encoded.length, outputPtr, outputCap, dataSaver ? 1 : 0);
+  if (written <= 0) return null;
+  try {
+    return JSON.parse(textDecoder.decode(memory().subarray(outputPtr, outputPtr + written)));
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Deduplicates catalogue cards in Rust. Returns `{ cards, merged, duplicates }`
  * or null when wasm is unavailable (the JS merge stays as the fallback).
  */

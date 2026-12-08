@@ -108,12 +108,13 @@ function visibleItems() {
   // The grid must only promise what it can deliver: by default every card
   // shown has at least one series that opens in the built-in player.
   if (state.page !== 'saved' && state.settings.playableOnly !== false) {
+    // Only drop cards we have PROVEN to be unopenable. A card whose episodes we
+    // simply have not resolved yet (the bundled shelf, fresh AniList results)
+    // stays: hiding it is what produced an empty catalogue.
     all=all.filter(item => {
       if (item.mediaType === 'VIDEO') return true;
-      // Manga is "playable" when the reader can open it: chapters exist in a
-      // language we support.
-      if (item.mediaType === 'MANGA') return item.readable !== false;
-      return item.playable || (item.episodeList || []).some(episode => episode?.hls);
+      if (item.mediaType === 'MANGA') return item.readable !== false && item.unplayable !== true;
+      return item.unplayable !== true;
     });
   }
   if (state.genreFilter) all=all.filter(item => item.mediaType==='VIDEO'||(item.genres||[]).some(genre => genre.toLocaleLowerCase()===state.genreFilter.toLocaleLowerCase()));
@@ -905,6 +906,38 @@ async function localizeItems(items,request){
 }
 
 const wantsManga=()=>state.page==='manga'||(state.page!=='saved'&&['Манга','Ранобэ'].includes(state.filter));
+/**
+ * Confirms in the background which anime cards can actually be opened. A card
+ * gets episodes (AniLibria) or is flagged `unplayable`, so the grid can hide it
+ * without ever guessing: an unknown card is shown, a proven-dead one is not.
+ */
+let playabilityRun=0;
+async function verifyPlayability(items){
+  const run=++playabilityRun;
+  const queue=items.filter(item=>item.mediaType!=='VIDEO'&&item.mediaType!=='MANGA'&&!item.playable&&!(item.episodeList||[]).some(episode=>episode?.hls)).slice(0,14);
+  if(!queue.length)return;
+  const CONCURRENCY=3;
+  let cursor=0;
+  const worker=async()=>{
+    while(cursor<queue.length&&run===playabilityRun){
+      const item=queue[cursor++];
+      try {
+        const full=await fetchAnilibriaTitle(item.anilibriaId||undefined,{query:item.anilibriaId?undefined:(item.russianTitle||item.title)});
+        if(run!==playabilityRun)return;
+        if(full&&(full.episodeList||[]).some(episode=>episode?.hls)){
+          const target=findItem(item.id);
+          if(target){target.episodeList=full.episodeList;target.playable=true;target.anilibriaId=full.anilibriaId;if(!target.russianTitle)target.russianTitle=full.russianTitle;if(full.cover&&!target.cover)target.cover=full.cover;}
+        } else item.unplayable=true;
+      } catch { item.unplayable=true; }
+      if(run===playabilityRun&&cursor%CONCURRENCY===0)render();
+    }
+  };
+  await Promise.all(Array.from({length:Math.min(CONCURRENCY,queue.length)},worker));
+  if(run===playabilityRun){
+    writeCatalogCache(state.items,localStorage);
+    render();
+  }
+}
 async function loadMangaResults({query,page,signal,request}){
   const result=await searchManga(query,{limit:24,offset:(page-1)*24,signal});
   if(request!==state.requestId)return;
@@ -949,6 +982,7 @@ async function loadCatalog(reset=true) {
       state.cachedAt=cache.savedAt;
       state.loading=false;
       render();
+      verifyPlayability(state.items).catch(()=>{});
     }
   }
   clearTimeout(searchTimer);
@@ -983,6 +1017,7 @@ async function loadCatalog(reset=true) {
     if(page===1){
       writeCatalogCache(state.items,localStorage);
       state.catalogCacheInfo=describeCatalogCache(localStorage);
+      verifyPlayability(state.items).catch(()=>{});
     }
     localizeItems(state.items,request).catch(()=>{});
   } catch(error) {
