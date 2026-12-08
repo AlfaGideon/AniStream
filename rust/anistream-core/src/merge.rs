@@ -5,9 +5,9 @@
 //! result set. It is O(n log n)-ish here: a MAL-id map plus a linked list of
 //! cards, with titles compared through the same UTF-8 folding used everywhere.
 
-use crate::json::{write_escaped, Json, Kind, NONE};
+use crate::json::Json;
 use crate::vec::Vec;
-use crate::{normalize_title_into, score_match};
+use crate::normalize_title_into;
 
 const MAX_CARDS: usize = 512;
 const MAX_TITLE: usize = 512;

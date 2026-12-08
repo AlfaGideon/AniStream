@@ -262,7 +262,7 @@ pub struct TinyStr {
 }
 
 impl TinyStr {
-    fn as_str(&self) -> &str {
+    pub fn as_str(&self) -> &str {
         core::str::from_utf8(&self.buffer[..self.len]).unwrap_or("")
     }
 }
