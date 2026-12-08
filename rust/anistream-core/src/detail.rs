@@ -13,7 +13,6 @@ use crate::vec::Vec;
 
 const MAX_GENRES: usize = 12;
 const MAX_TEAM: usize = 10;
-const MAX_ALIASES: usize = 8;
 
 pub struct Detail {
     id: u64,

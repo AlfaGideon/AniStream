@@ -193,8 +193,13 @@ impl Catalog {
         false
     }
 
-    /// Adds a string to the pool (used by the detail parser).
+    /// Adds a string to the pool (used by the detail parser) and returns its
+    /// offset. `0` is the pool's "empty" sentinel, so the very first string must
+    /// not land on offset 0: a single leading NUL keeps every handle non-zero.
     pub fn intern(&mut self, text: &str) -> usize {
+        if self.pool.bytes.is_empty() {
+            self.pool.bytes.push(0);
+        }
         self.pool.intern(text)
     }
 
