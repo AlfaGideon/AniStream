@@ -39,9 +39,10 @@ concurrency:
 jobs:
   publish:
     runs-on: ubuntu-24.04
-    environment:
-      name: github-pages
-      url: ${{ steps.deploy.outputs.page_url || 'https://alfagideon.github.io/AniStream/tmdb/index.json' }}
+    # No `environment:` here: it is only needed for artifact deployments and
+    # would reject this branch before any step can run.
+    env:
+      PAGES_URL: https://alfagideon.github.io/AniStream/tmdb/index.json
     steps:
       - name: Check out project
         uses: actions/checkout@v7
