@@ -83,7 +83,8 @@ pub fn merge(json: &Json, roots: &[usize]) -> MergeResult {
             for position in 0..survivors.len() {
                 let other = survivors[position];
                 let candidate = entries[other];
-                if candidate.is_video != entry.is_video && !entry.is_video {
+                // Video results and anime cards are different kinds of item.
+                if candidate.is_video != entry.is_video {
                     continue;
                 }
                 if candidate.title_hash == entry.title_hash {
