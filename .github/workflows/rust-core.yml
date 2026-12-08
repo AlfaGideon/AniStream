@@ -31,7 +31,17 @@ jobs:
 
       - name: Unit tests (native)
         working-directory: rust/anistream-core
-        run: cargo test --release
+        run: |
+          set +e
+          cargo test --release 2>&1 | tee /tmp/cargo-test.log
+          status=${PIPESTATUS[0]}
+          {
+            echo '## cargo test'
+            echo '```'
+            tail -n 80 /tmp/cargo-test.log
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit $status
 
       - name: Build WASM (no_std)
         working-directory: rust/anistream-core
