@@ -41,6 +41,9 @@ impl Json {
         let mut index = 0usize;
         skip_ws(source, &mut index);
         let _root = parser.value(&mut index)?;
+        if parser.truncated() {
+            return None;
+        }
         Some(Json { nodes: parser.nodes, source })
     }
 
@@ -62,6 +65,12 @@ impl Json {
     fn push(&mut self, kind: Kind, start: usize, end: usize) -> usize {
         self.nodes.push(Node { kind, start, end, first: NONE, next: NONE });
         self.nodes.len() - 1
+    }
+
+    /// True when the node arena overflowed its slab: the tree is incomplete and
+    /// must be treated as invalid instead of yielding half-parsed data.
+    fn truncated(&self) -> bool {
+        self.nodes.len() + 1 >= self.nodes.cap()
     }
 
     fn object(&mut self, index: &mut usize) -> Option<usize> {
@@ -169,14 +178,23 @@ impl Json {
     /// Object member by key (0 when missing).
     pub fn get(&self, object: usize, key: &str) -> usize {
         if self.kind(object) != Kind::Object { return NONE; }
-        let mut child = self.nodes[object].first;
-        while child != NONE {
-            if self.nodes[child].kind == Kind::String && self.raw(child).eq_ignore_ascii_case(key) {
-                return self.nodes[child].first;
+        // Node 0 is the null sentinel and a missing key also resolves to 0, so
+        // every lookup is bounds-checked: a truncated list (the node arena is a
+        // fixed slab) must not index past its end.
+        let mut child = self.node(object).map(|entry| entry.first).unwrap_or(NONE);
+        while let Some(entry) = self.node(child) {
+            if entry.kind == Kind::String && self.raw(child).eq_ignore_ascii_case(key) {
+                return entry.first;
             }
-            child = self.nodes[child].next;
+            if entry.next == child { break; }
+            child = entry.next;
         }
         NONE
+    }
+
+    fn node(&self, index: usize) -> Option<&Node> {
+        if index == NONE { return None; }
+        self.nodes.get(index)
     }
 
     /// Follows a path like "name.main"; returns 0 when any step is missing.

@@ -7,7 +7,7 @@
 
 use core::cell::UnsafeCell;
 
-const SLAB_BYTES: usize = 768 * 1024;
+const SLAB_BYTES: usize = 3 * 1024 * 1024;
 
 #[repr(C, align(8))]
 struct Slab(UnsafeCell<[u8; SLAB_BYTES]>);
