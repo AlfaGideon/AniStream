@@ -130,9 +130,42 @@ const report = {
   runner: { node: process.version, platform: process.platform },
   results: [...results, ...extra],
 };
-
 await mkdir(OUT, { recursive: true });
+
+// --- Second pass: locate HLS links on the live v1 API -----------------------
+const v1base = 'https://anilibria.top/api/v1';
+const searchResult = results.find(result => result.name === 'v1.search' && result.ok);
+const releaseId = searchResult?.body?.[0]?.id || 9542;
+
+const deep = [];
+const endpoints = [
+  ['v1.releaseById', `${v1base}/anime/release/${releaseId}`],
+  ['v1.releaseEpisodes', `${v1base}/anime/release/${releaseId}/episodes`],
+  ['v1.episodesAlt', `${v1base}/anime/episodes?release_id=${releaseId}`],
+  ['v1.releaseVideos', `${v1base}/anime/release/${releaseId}/videos`],
+  ['v1.catalogShape', `${v1base}/anime/catalog/releases?limit=1&page=1`],
+];
+for (const [name, url] of endpoints) deep.push(await probe(name, url));
+
+// Follow anything that looks like an episode list to a playable manifest.
+for (const entry of deep) {
+  const body = entry.body;
+  const list = Array.isArray(body) ? body : (body?.data || body?.episodes || []);
+  const episode = (Array.isArray(list) ? list : []).find(item => item && (item.hls_1080 || item.hls_720 || item.hls_480 || item.hls || item.hls_fhd || item.hls_hd));
+  if (!episode) continue;
+  const path = episode.hls_1080 || episode.hls_720 || episode.hls_480 || episode.hls_fhd || episode.hls_hd || episode.hls;
+  const value = typeof path === 'string' ? path : (path?.fhd || path?.hd || path?.sd || '');
+  if (!value) continue;
+  const url = /^https?:/i.test(value) ? value : `https://${String(episode.host || episode.player?.host || 'cache.libria.fun').replace(/^https?:\/\//, '')}${value}`;
+  deep.push(await probe('v1.hlsManifest', url, { expect: 'text' }));
+  deep.push({ name: 'v1.hlsSource', status: 200, ok: true, ms: 0, url, body: { from: entry.name, value, keys: Object.keys(episode).slice(0, 24) } });
+  break;
+}
+
+report.results.push(...deep);
+report.deepAt = new Date().toISOString();
 await writeFile(`${OUT}/report.json`, `${JSON.stringify(report, null, 2)}\n`);
+console.log('deep pass endpoints:', deep.map(entry => `${entry.name}=${entry.status}`).join(' '));
 
 const summary = [
   '## Upstream probe',
@@ -143,7 +176,7 @@ const summary = [
   '| --- | --- | --- | --- | --- |',
   ...report.results.map(result => `| ${result.name} | ${result.status} | ${result.ms} | ${result.cors?.allowOrigin || (result.error ? 'error' : 'none')} | ${result.error || result.bytes} |`),
 ];
+await writeFile(`${OUT}/report.json`, `${JSON.stringify(report, null, 2)}\n`);
 await writeFile(`${OUT}/summary.md`, `${summary.join('\n')}\n`);
-
 const failed = report.results.filter(result => !result.ok).length;
 console.log(`\nReport written to ${OUT}/report.json (${failed} endpoint(s) not OK)`);
