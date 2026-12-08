@@ -17,7 +17,7 @@
 
 `api.themoviedb.org` не отдаёт CORS-заголовки, поэтому браузер/WebView не может обращаться к нему напрямую, а статический хостинг не умеет проксировать запросы. GitHub Pages в этом проекте выполняет роль сервера:
 
-1. `scripts/build-tmdb-api.mjs` в CI (там доступен ключ) забирает данные TMDB и раскладывает их в статические JSON-файлы `pages/tmdb/`: ленты по регионам (`RU.json`, `US.json`, …), `index.json` и детали по каждому тайтлу (`id/<tmdbId>.json` — провайдеры, ссылки JustWatch, сезоны).
+1. `scripts/build-tmdb-api.mjs` в CI (там доступен ключ) забирает данные TMDB и раскладывает их в статические JSON-файлы `tmdb/` (публикуются как `https://alfagideon.github.io/AniStream/tmdb/…`): ленты по регионам (`RU.json`, `US.json`, …), `index.json` и детали по каждому тайтлу (`id/<tmdbId>.json` — провайдеры, ссылки JustWatch, сезоны).
 2. Workflow `.github/workflows/pages-tmdb.yml` запускается по расписанию (каждые 6 часов) и вручную.
 3. Приложение читает только эти файлы (`src/tmdb.js`), поэтому **ключ TMDB никогда не попадает в APK**.
 
@@ -25,7 +25,7 @@
 
 - secret `TMDB_BEARER_TOKEN` (или `TMDB_API_KEY`) — ключ TMDB v3/v4;
 - настройка Pages: Source = **GitHub Actions**;
-- пока работа идёт в ветке, отличной от `main`, снимок коммитится в `pages/tmdb/` и публикуется уже живым сайтом Pages; после мержа в `main` задайте repository variable `PAGES_DEPLOY_FROM_BRANCH=true`, чтобы публиковать артефактом без коммитов;
+- пока работа идёт в ветке, отличной от `main`, снимок коммитится в `tmdb/` и публикуется уже живым сайтом Pages (Source = ветка, путь `/`); после мержа в `main` задайте repository variable `PAGES_DEPLOY_FROM_BRANCH=true`, чтобы публиковать артефактом без коммитов;
 - repository variable `TMDB_REGIONS` (по умолчанию `RU,US,GB,DE,FR,JP,UA,KZ,BY`).
 
 В приложении появились выбор региона (настройки), строка «Доступно в вашем регионе» на главной, плашки провайдеров на карточках и блок стриминга в окне тайтла/плеера. Атрибуция: «This product uses the TMDB API but is not endorsed or certified by TMDB».

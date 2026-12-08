@@ -6,11 +6,11 @@
 // per-request. Instead CI fans out the requests once (server-side, with the
 // key from repository secrets) and publishes plain JSON:
 //
-//   pages/tmdb/index.json               -> popularity feed (default region)
-//   pages/tmdb/<region>.json            -> popularity feed per country (RU, US, ...)
-//   pages/tmdb/id/<tmdbId>.json         -> watch providers + episodes for one title
-//   pages/tmdb/mal/<malId>.json         -> same, resolved through the MAL mapping
-//   pages/tmdb/anilist/<anilistId>.json -> same, resolved through find-by-id
+//   tmdb/index.json               -> popularity feed (default region)
+//   tmdb/<region>.json            -> popularity feed per country (RU, US, ...)
+//   tmdb/id/<tmdbId>.json         -> watch providers for one title
+//   tmdb/mal/<malId>.json         -> same, published for id-based lookups
+//   tmdb/anilist/<anilistId>.json -> same, published for id-based lookups
 //
 // The client only ever reads these files, so no key ships inside the APK.
 //
@@ -20,7 +20,9 @@ import { mkdirSync, writeFileSync, rmSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 
 const API = 'https://api.themoviedb.org/3';
-const OUT_DIR = process.env.TMDB_OUT_DIR || 'pages/tmdb';
+// Served as https://<owner>.github.io/AniStream/tmdb/... when Pages builds
+// from the repository root (source: branch, path: /).
+const OUT_DIR = process.env.TMDB_OUT_DIR || 'tmdb';
 const TOKEN = String(process.env.TMDB_BEARER_TOKEN || process.env.TMDB_API_KEY || '').trim();
 const REGIONS = String(process.env.TMDB_REGIONS || 'RU,US,GB,DE,FR,JP,UA,KZ,BY').split(',').map(r => r.trim().toUpperCase()).filter(Boolean);
 const LIMIT = Number((process.argv.find(arg => arg.startsWith('--limit=')) || '').split('=')[1] || process.env.TMDB_LIMIT || 120);

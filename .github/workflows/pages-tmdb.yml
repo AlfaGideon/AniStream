@@ -62,14 +62,12 @@ jobs:
           if [ -z "$TMDB_BEARER_TOKEN$TMDB_API_KEY" ]; then
             echo "::warning::TMDB_BEARER_TOKEN is not set. Publishing an empty snapshot and a clear notice file."
           fi
-          mkdir -p pages
           node scripts/build-tmdb-api.mjs --limit="${TMDB_LIMIT}"
-          if [ ! -f pages/tmdb/index.json ]; then
-            mkdir -p pages/tmdb
-            printf '{"available":false,"reason":"TMDB key is not configured on this repository"}' > pages/tmdb/index.json
+          if [ ! -f tmdb/index.json ]; then
+            mkdir -p tmdb
+            printf '{"available":false,"reason":"TMDB key is not configured on this repository"}' > tmdb/index.json
           fi
-          cp -r releases pages/releases 2>/dev/null || true
-          ls -R pages | head -40
+          ls -R tmdb | head -20
 
       # The `github-pages` environment only accepts deployments from `main`.
       # Until this branch is merged, the snapshot is committed to the repo so
@@ -87,7 +85,7 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add pages
+          git add tmdb
           if ! git diff --cached --quiet; then
             git commit -m "Update TMDB snapshot $(date -u '+%Y-%m-%d %H:%M UTC') [skip ci]"
             git push
@@ -102,9 +100,9 @@ jobs:
             echo "### TMDB snapshot"
             echo ""
             if [ "${{ steps.commit_snapshot.outcome }}" = "success" ]; then
-              echo "Файлы \`pages/tmdb/\` закоммичены в ветку и публикуются через GitHub Pages."
+              echo "Файлы \`tmdb/\` закоммичены в ветку и публикуются через GitHub Pages."
             else
-              echo "Коммит \`pages/tmdb/\` отклонён (защита ветки). Артефакт шага «Build TMDB snapshot» содержит готовые JSON-файлы."
+              echo "Коммит \`tmdb/\` отклонён (защита ветки). Артефакт шага «Build TMDB snapshot» содержит готовые JSON-файлы."
               echo ""
               echo "Чтобы приложение получало TMDB через GitHub Pages, включите публикацию:"
               echo "1. Смержить ветку в \`main\` (Pages уже настроен на Actions)."
@@ -134,12 +132,14 @@ jobs:
           TMDB_REGIONS: ${{ vars.TMDB_REGIONS || 'RU,US,GB,DE,FR,JP,UA,KZ,BY' }}
           TMDB_LIMIT: ${{ github.event.inputs.limit || '120' }}
         run: |
-          mkdir -p pages
           node scripts/build-tmdb-api.mjs --limit="${TMDB_LIMIT}"
-          if [ ! -f pages/tmdb/index.json ]; then
-            mkdir -p pages/tmdb
-            printf '{"available":false,"reason":"TMDB key is not configured on this repository"}' > pages/tmdb/index.json
+          if [ ! -f tmdb/index.json ]; then
+            mkdir -p tmdb
+            printf '{"available":false,"reason":"TMDB key is not configured on this repository"}' > tmdb/index.json
           fi
+          mkdir -p pages
+          cp -r tmdb pages/tmdb
+          printf '<!doctype html><meta charset="utf-8"><title>AniStream TMDB API</title><p>Static TMDB snapshot for the AniStream app. See /tmdb/index.json' > pages/index.html
 
       - name: Configure Pages
         uses: actions/configure-pages@v5
