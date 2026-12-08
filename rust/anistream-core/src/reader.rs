@@ -15,6 +15,7 @@ const MAX_PAGES: usize = 512;
 const MAX_URL: usize = 1400;
 const MIRROR: &str = "https://uploads.mangadex.org";
 
+#[derive(Clone, Copy)]
 struct Page {
     name: &'static str,
     /// Saved bandwidth variant (`data-saver`) instead of the full image.

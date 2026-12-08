@@ -226,7 +226,7 @@ impl Detail {
     }
 }
 
-fn write_handles(out: &mut Vec<u8>, count: usize, text: impl Fn(usize) -> &str) {
+fn write_handles<'a>(out: &mut Vec<u8>, count: usize, text: impl Fn(usize) -> &'a str) {
     out.push(b'[');
     for index in 0..count {
         if index > 0 {

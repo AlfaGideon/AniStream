@@ -40,6 +40,11 @@ impl<T: Copy> Vec<T> {
     }
 
     pub fn len(&self) -> usize { self.len }
+    pub fn cap(&self) -> usize { self.cap }
+
+    /// Keeps the allocation but forgets the elements (used when a parser is
+    /// reused for the next payload, e.g. the detail card's episode list).
+    pub fn len_reset(&mut self) { self.len = 0; }
     pub fn is_empty(&self) -> bool { self.len == 0 }
 
     pub fn push(&mut self, value: T) {
