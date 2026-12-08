@@ -16,6 +16,9 @@ const MEDIA_QUERY = `query AniStreamCatalog($page:Int!, $search:String, $type:Me
       title { userPreferred romaji english native }
       coverImage { extraLarge large color }
       trailer { id site }
+      nextAiringEpisode { episode airingAt }
+      externalLinks { url site type language }
+      streamingEpisodes { title thumbnail url site }
       relations { edges { relationType(version:2) node { id idMal type format isAdult siteUrl title { userPreferred romaji } coverImage { medium } } } }
     }
   }
@@ -33,10 +36,28 @@ async function cachedVideoSearch(key,run) {
   return value;
 }
 
+// AniList already documents official streaming sites; keep only https URLs.
+const OFFICIAL_LINK_HOSTS = /(crunchyroll\.com|netflix\.com|hulu\.com|disneyplus\.com|primevideo\.com|amazon\.[a-z.]+|hidive\.com|wakanim\.tv|bilibili\.tv|iq\.com|iqiyi\.com|vrv\.co|youtube\.com|tv\.apple\.com|microsoft\.com|kinopoisk\.ru|okko\.tv|ivi\.ru|amediateka\.ru|more\.tv|wink\.ru|kion\.ru|start\.ru|premier\.one)/i;
+const OFFICIAL_LINK_SITES = /(crunchyroll|netflix|hulu|hidive|wakanim|bilibili|iqiyi|vrv|amazon|prime video|disney|apple tv|youtube|kinopoisk|okko|ivi|amediateka|more\.tv|wink|kion|start|premier)/i;
+const httpsUrl = value => { try { const url = new URL(String(value || '')); return url.protocol === 'https:' ? url.href : ''; } catch { return ''; } };
+
+export function pickOfficialLinks(links = []) {
+  const seen = new Set();
+  return links
+    .map(link => ({ name: String(link?.site || '').replace(/\s+/g, ' ').trim(), url: httpsUrl(link?.url) }))
+    .filter(link => link.url && !seen.has(link.url) && (OFFICIAL_LINK_SITES.test(link.name) || OFFICIAL_LINK_HOSTS.test(link.url)))
+    .filter(link => seen.has(link.url) ? false : (seen.add(link.url), true))
+    .slice(0, 8);
+}
+
 function mapAniList(media) {
   const isNovel = media.type === 'MANGA' && ['NOVEL', 'LIGHT_NOVEL'].includes(media.format);
   const kind = media.type === 'ANIME' ? 'Аниме' : isNovel ? 'Ранобэ' : 'Манга';
   const title = media.title?.userPreferred || media.title?.english || media.title?.romaji || 'Без названия';
+  const streamingEpisodes = (media.streamingEpisodes || [])
+    .map(episode => ({ title: cleanText(episode.title || ''), site: String(episode.site || ''), url: httpsUrl(episode.url), thumbnail: httpsUrl(episode.thumbnail) }))
+    .filter(episode => episode.url)
+    .slice(0, 100);
   const related = (media.relations?.edges || []).filter(edge => edge.node?.siteUrl && !edge.node.isAdult).slice(0, 8).map(edge => ({
     id: `anilist-${edge.node.id}`,
     title: edge.node.title?.userPreferred || edge.node.title?.romaji || 'Связанная история',
@@ -56,6 +77,10 @@ function mapAniList(media) {
     url: media.siteUrl, source: 'AniList', isAdult: Boolean(media.isAdult),
     trailer: media.trailer?.id ? { site: media.trailer.site, id: media.trailer.id } : null,
     relations: related, popularity: media.popularity || 0, titleKey: normalizeTitle(title),
+    totalEpisodes: media.type === 'ANIME' ? Number(media.episodes) || null : Number(media.chapters) || null,
+    nextEpisode: media.nextAiringEpisode ? { episode: Number(media.nextAiringEpisode.episode) || null, airingAt: Number(media.nextAiringEpisode.airingAt) || null } : null,
+    officialLinks: pickOfficialLinks(media.externalLinks),
+    streamingEpisodes,
   };
 }
 
@@ -206,12 +231,43 @@ async function queryVkVideos({query,accessToken,signal}) {
   }).filter(video=>video.videoEmbedUrl),hasNext:false};
 }
 
+const RUTUBE_URL = 'https://rutube.ru/api';
+
+export function rutubeVideoEmbed(videoId) {
+  const id = String(videoId || '').trim();
+  return /^[a-z0-9]{20,}$/i.test(id) ? `https://rutube.ru/play/embed/${id}` : '';
+}
+
+async function queryRutubeVideos({query,signal}) {
+  const params = new URLSearchParams({ query, limit: '12', format: 'json' });
+  const response = await fetch(`${RUTUBE_URL}/video/?${params}`, { signal, headers: { Accept: 'application/json' } });
+  if (response.status === 429) throw new Error('RuTube временно ограничил запросы. Попробуйте через несколько секунд.');
+  if (!response.ok) throw new Error(`RuTube ответил ${response.status}`);
+  const json = await response.json();
+  return {
+    items: (json.results || []).map(video => {
+      const frame = rutubeVideoEmbed(video.id) || (/^https:\/\//i.test(video.embed_url || '') ? video.embed_url : '');
+      if (!frame) return null;
+      return {
+        id: `rutube-video-${video.id}`, title: cleanText(video.title || 'Видео RuTube'), alt: cleanText(video.author?.name || ''),
+        type: 'Видео', mediaType: 'VIDEO', format: 'RuTube', year: String(video.created_ts || '').slice(0, 4) || '—', rating: '—',
+        episodes: videoDuration(video.duration), genres: [cleanText(video.author?.name || 'RuTube')], label: 'RUTUBE',
+        cover: httpsUrl(video.thumbnail_url), banner: '', description: cleanText(video.description || ''),
+        url: `https://rutube.ru/video/${video.id}/`, videoEmbedUrl: frame, source: 'RuTube', sources: ['RuTube'],
+        isAdult: false, trailer: null, relations: [], popularity: Number(video.hits) || 0, titleKey: normalizeTitle(video.title || video.id),
+      };
+    }).filter(Boolean),
+    hasNext: Boolean(json.has_next),
+  };
+}
+
 export async function searchCatalog({query='',filter='Все',adult=false,page=1,signal,videoCredentials={},sourceFilter='Все источники',videoQuery='',refreshVkAccessToken=null}) {
   const requests=[];
   const skipped=[];
   const allSources=sourceFilter==='Все источники';
   const catalogSources=allSources||sourceFilter==='Каталоги';
   const metadataAllowed=filter!=='Видео'&&sourceFilter!=='VK Видео'&&sourceFilter!=='YouTube'&&sourceFilter!=='RuTube'&&sourceFilter!=='Яндекс Видео';
+  const videoOnlyFilter=filter==='Видео';
   const allowAniList=metadataAllowed&&(catalogSources||sourceFilter==='AniList'||(filter==='18+'&&allSources));
   const allowJikan=metadataAllowed&&filter!=='18+'&&(catalogSources||sourceFilter==='Jikan');
   const allowKitsu=metadataAllowed&&filter!=='18+'&&(catalogSources||sourceFilter==='Kitsu');
@@ -219,12 +275,16 @@ export async function searchCatalog({query='',filter='Все',adult=false,page=1
   if(allowJikan)requests.push({name:'MyAnimeList / Jikan',run:queryJikan({query,filter,page,signal})});
   if(allowKitsu)requests.push({name:'Kitsu',run:queryKitsu({query,filter,page,signal})});
 
-  const allowVideo=filter!=='18+'&&(allSources||sourceFilter==='VK Видео'||sourceFilter==='YouTube');
+  const explicitVideoSource=['VK Видео','YouTube','RuTube'].includes(sourceFilter);
+  const allowVideo=filter!=='18+'&&(allSources||explicitVideoSource);
   const defaultVideoQuery=filter==='Манга'?'аниме манга':'аниме';
   const effectiveVideoQuery=String(query||videoQuery||defaultVideoQuery).trim();
   if(allowVideo&&page===1){
     const allowYouTube=allSources||sourceFilter==='YouTube';
     const allowVk=allSources||sourceFilter==='VK Видео';
+    // RuTube needs no credentials, so it is only queried when it is meaningful:
+    // the user opened the video feed or typed a search query.
+    const allowRutube=(allSources||sourceFilter==='RuTube')&&(videoOnlyFilter||Boolean(String(query||'').trim()));
     if(allowYouTube){
       if(videoCredentials.youtubeApiKey)requests.push({name:'YouTube',run:cachedVideoSearch(`youtube:${normalizeTitle(effectiveVideoQuery)}`,()=>queryYouTubeVideos({query:effectiveVideoQuery,apiKey:videoCredentials.youtubeApiKey,signal}))});
       else skipped.push({name:'YouTube',status:'skipped',message:'Для карточек YouTube нужен API key; настройте его в настройках источника.'});
@@ -244,8 +304,10 @@ export async function searchCatalog({query='',filter='Все',adult=false,page=1
       })()});
       else skipped.push({name:'VK Видео',status:'skipped',message:'Подключите VK ID, чтобы искать видео по категории и названию.'});
     }
+  if(allowVideo&&page===1&&allowRutube){
+    requests.push({name:'RuTube',run:cachedVideoSearch(`rutube:${normalizeTitle(effectiveVideoQuery)}`,()=>queryRutubeVideos({query:effectiveVideoQuery,signal}))});
   }
-  if(sourceFilter==='RuTube')skipped.push({name:'RuTube',status:'skipped',message:'В приложении есть только встроенный плеер RuTube; публичного API поиска карточек не подключено.'});
+  }
   if(sourceFilter==='Яндекс Видео')skipped.push({name:'Яндекс Видео',status:'skipped',message:'В приложении не подключён официальный API карточек Яндекс Видео.'});
 
   const settled=await Promise.all(requests.map(async request=>({name:request.name,result:await Promise.allSettled([request.run]).then(x=>x[0])})));
@@ -271,6 +333,13 @@ export async function searchCatalog({query='',filter='Все',adult=false,page=1
       if(!match.banner)match.banner=item.banner;
       if(!match.trailer)match.trailer=item.trailer;
       if(!match.genres?.length)match.genres=item.genres;
+      if(item.officialLinks?.length){
+        const seen=new Set((match.officialLinks||[]).map(link=>link.url));
+        match.officialLinks=[...(match.officialLinks||[]),...item.officialLinks.filter(link=>!seen.has(link.url))].slice(0,10);
+      }
+      if(!match.streamingEpisodes?.length)match.streamingEpisodes=item.streamingEpisodes||[];
+      if(!match.nextEpisode&&item.nextEpisode)match.nextEpisode=item.nextEpisode;
+      if(!match.totalEpisodes&&item.totalEpisodes)match.totalEpisodes=item.totalEpisodes;
       if(item.malId)byMalId.set(item.malId,match);
       continue;
     }
@@ -321,12 +390,13 @@ export async function findKitsuStreaming(item,signal) {
 }
 
 export const SOURCE_DETAILS=[
-  {name:'AniList',group:'catalog',description:'Каталог аниме, манги/ранобэ, рейтинги и связи между форматами. Только метаданные.',url:'https://anilist.co',api:ANILIST_URL},
+  {name:'AniList',group:'catalog',description:'Каталог аниме и манги, рейтинги, связи, официальные страницы (externalLinks) и прямые ссылки на серии официальных плееров (streamingEpisodes).',url:'https://anilist.co',api:ANILIST_URL},
   {name:'MyAnimeList / Jikan',group:'catalog',description:'Дополнительные карточки и поиск каталога MyAnimeList. Не предоставляет эпизоды.',url:'https://myanimelist.net',api:`${JIKAN_URL}/anime`},
   {name:'Kitsu',group:'catalog',description:'Каталог аниме и манги; иногда публикует официальные страницы сервисов просмотра.',url:'https://kitsu.io',api:`${KITSU_URL}/anime`},
+  {name:'Shikimori',group:'catalog',statusLabel:'Русские названия',statusClass:'supported',description:'Публичный API Shikimori даёт русские названия и лицензионные имена, поэтому поиск по RuTube/VK/YouTube идёт по правильному запросу.',url:'https://shikimori.one',api:'https://shikimori.one/api/animes'},
   {name:'YouTube',group:'player',statusLabel:'Нужен Data API key',statusClass:'limited',description:'При настроенном YouTube Data API key поиск видео по названию добавляется в каталог; ролики открываются в встроенном YouTube player.',url:'https://www.youtube.com'},
   {name:'VK Видео',group:'player',statusLabel:'VK ID OAuth',statusClass:'limited',description:'После авторизации через VK ID приложение запрашивает официальный video.search; доступ зависит от прав, разрешённых VK этому приложению.',url:'https://vk.com/video'},
-  {name:'RuTube',group:'player',statusLabel:'Embed-парсер',statusClass:'supported',description:'Распознаёт публичные ссылки RuTube и открывает встроенный плеер.',url:'https://rutube.ru'},
+  {name:'RuTube',group:'player',statusLabel:'Публичный API',statusClass:'supported',description:'Поиск видео через публичный API rutube.ru/api/video и встроенный плеер play/embed; не требует ключей и авторизации.',url:'https://rutube.ru'},
   {name:'Kodik',group:'player',statusLabel:'Парсер страницы плеера',statusClass:'limited',description:'Встраивает HTTPS-страницу плеера с домена Kodik; автоматическое сканирование каталога и извлечение потоков не выполняются.',url:'https://kodik.info'},
   {name:'Jitsu / Jutsu',group:'player',statusLabel:'Нет адаптера',statusClass:'limited',description:'В этой сборке нет подтверждённого официального API/embed-интерфейса для автопоиска и воспроизведения.',url:''},
   {name:'Amediateka',group:'player',statusLabel:'Официальный плеер',statusClass:'limited',description:'Встраивает только официальный HTTPS URL; может потребоваться подписка, вход и разрешение сервиса на iframe.',url:'https://www.amediateka.ru'},

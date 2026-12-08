@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { searchCatalog, findKitsuStreaming, SOURCE_DETAILS } from './catalog.js';
+import { searchCatalog, findKitsuStreaming, SOURCE_DETAILS, pickOfficialLinks } from './catalog.js';
 
 const response = payload => ({ ok: true, status: 200, json: async () => payload });
 const anilistItem = ({ id=1, idMal=77, isAdult=false }={}) => ({
@@ -253,4 +253,73 @@ test('does not reauthorize a VK ID token after VK error 1051 profile-type reject
   assert.equal(health.status,'error');
   assert.match(health.message,/тип профиля\/токена не поддерживает этот метод/);
   assert.match(result.warning,/тип профиля\/токена не поддерживает этот метод/);
+});
+
+test('keeps official streaming links and episodes from AniList', async t => {
+  const originalFetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = originalFetch; });
+  globalThis.fetch = async url => {
+    const href = String(url);
+    if (href.includes('graphql.anilist.co')) return response({ data: { Page: { pageInfo: { hasNextPage: false }, media: [{
+      ...anilistItem(),
+      externalLinks: [
+        { url: 'https://www.crunchyroll.com/series/1', site: 'Crunchyroll', type: 'STREAMING', language: 'en' },
+        { url: 'https://www.kinopoisk.ru/series/1', site: 'Кинопоиск', type: 'STREAMING', language: 'ru' },
+        { url: 'https://anilist.co/forum/1', site: 'Forum', type: 'OTHER', language: null },
+        { url: 'http://insecure.example/x', site: 'Crunchyroll', type: 'STREAMING' },
+      ],
+      streamingEpisodes: [
+        { title: 'Episode 1', site: 'Crunchyroll', thumbnail: 'https://img.example/1.jpg', url: 'https://www.crunchyroll.com/watch/1' },
+        { title: 'Broken', site: 'X', thumbnail: null, url: 'not-a-url' },
+      ],
+      nextAiringEpisode: { episode: 3, airingAt: 1768000000 },
+    }] } } });
+    return response({ data: [], included: [], links: {}, pagination: { has_next_page: false } });
+  };
+  const result = await searchCatalog({ filter: 'Аниме', page: 1 });
+  const item = result.items[0];
+  assert.deepEqual(item.officialLinks.map(link => link.name), ['Crunchyroll', 'Кинопоиск']);
+  assert.equal(item.streamingEpisodes.length, 1);
+  assert.equal(item.streamingEpisodes[0].url, 'https://www.crunchyroll.com/watch/1');
+  assert.deepEqual(item.nextEpisode, { episode: 3, airingAt: 1768000000 });
+  assert.equal(item.totalEpisodes, 12);
+});
+
+test('pickOfficialLinks rejects unknown hosts and duplicates', () => {
+  const links = pickOfficialLinks([
+    { site: 'Crunchyroll', url: 'https://www.crunchyroll.com/a' },
+    { site: 'Mirror', url: 'https://www.crunchyroll.com/a' },
+    { site: 'Random', url: 'https://random.example/watch' },
+    { site: 'Netflix', url: 'http://www.netflix.com/title/1' },
+  ]);
+  assert.deepEqual(links, [{ name: 'Crunchyroll', url: 'https://www.crunchyroll.com/a' }]);
+});
+
+test('queries RuTube public API and builds embeddable video cards', async t => {
+  const originalFetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = originalFetch; });
+  let rutubeUrl = '';
+  globalThis.fetch = async url => {
+    const href = String(url);
+    if (href.includes('graphql.anilist.co')) return response({ data: { Page: { pageInfo: { hasNextPage: false }, media: [] } } });
+    if (href.includes('api.jikan.moe')) return response({ data: [], pagination: { has_next_page: false } });
+    if (href.includes('kitsu.io')) return response({ data: [], included: [], links: {} });
+    if (href.includes('rutube.ru/api/video/')) {
+      rutubeUrl = href;
+      return response({ has_next: false, results: [{
+        id: 'a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6', title: 'Фрирен 1 серия', description: 'озвучка',
+        duration: 1440, hits: 5000, created_ts: '2023-10-01T10:00:00', thumbnail_url: 'https://img.example/rt.jpg',
+        author: { name: 'AniLibria' }, embed_url: 'https://rutube.ru/play/embed/a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6',
+      }] });
+    }
+    throw new Error(`Unexpected URL ${href}`);
+  };
+  const result = await searchCatalog({ filter: 'Видео', query: 'Фрирен', page: 1, sourceFilter: 'RuTube' });
+  const video = result.items.find(item => item.source === 'RuTube');
+  assert.ok(video, 'RuTube card is present');
+  assert.equal(video.videoEmbedUrl, 'https://rutube.ru/play/embed/a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6');
+  assert.equal(video.cover, 'https://img.example/rt.jpg');
+  assert.equal(video.episodes, '24:00');
+  assert.match(rutubeUrl, /query=%D0%A4%D1%80%D0%B8%D1%80%D0%B5%D0%BD/);
+  assert.equal(result.health.find(source => source.name === 'RuTube').status, 'ok');
 });
