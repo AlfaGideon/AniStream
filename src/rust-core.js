@@ -130,6 +130,31 @@ export function parseEpisodeNumber(label) {
   return instance.parse_episode_number(ptr, len);
 }
 
+/**
+ * Parses an AniLibria v1 payload (bare array or `{ data: [...] }`) into card
+ * objects. Runs in Rust: the JSON parser, text pool and card writer are all
+ * wasm, which keeps large catalogue pages off the JS heap.
+ * Returns null when wasm is unavailable so callers can use the JS mapper.
+ */
+export function parseAnilibriaCards(payload, { maxCards = 0 } = {}) {
+  if (!instance) return null;
+  const text = typeof payload === 'string' ? payload : JSON.stringify(payload);
+  const encoded = textEncoder.encode(text);
+  const inputPtr = 65536;
+  const outputPtr = 1024 * 1024; // room for ~200 cards
+  const outputCap = 1024 * 1024;
+  const view = memory();
+  if (inputPtr + encoded.length > view.length) return null;
+  view.set(encoded, inputPtr);
+  const written = instance.anilibria_cards(inputPtr, encoded.length, outputPtr, outputCap, maxCards);
+  if (written <= 0) return null;
+  try {
+    return JSON.parse(textDecoder.decode(memory().subarray(outputPtr, outputPtr + written)));
+  } catch {
+    return null;
+  }
+}
+
 /** Counts playable episodes of an episode list. */
 export function countPlayable(episodes = []) {
   if (!instance) return episodes.filter(episode => episode?.hls).length;

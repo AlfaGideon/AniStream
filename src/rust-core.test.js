@@ -45,3 +45,60 @@ test('picks quality, detects HLS and episode numbers', async () => {
   assert.equal(parseEpisodeNumber('Серия'), 0);
   assert.equal(countPlayable([{ hls: 'x' }, {}, { hls: 'y' }]), 2);
 });
+
+test('parses a real AniLibria payload into cards (Rust)', async () => {
+  const { parseAnilibriaCards } = await import('./rust-core.js');
+  const { loadRustCore } = await import('./rust-core.js');
+  await loadRustCore();
+  const payload = [{
+    id: 9542,
+    name: { main: 'Провожающая в последний путь Фрирен', english: 'Sousou no Frieren' },
+    year: 2023,
+    type: { value: 'TV' },
+    poster: { src: '/storage/releases/posters/9542/p.jpg' },
+    age_rating: { label: '16+', is_adult: false },
+    episodes: [
+      { id: 'e1', name: 'Конец приключений', ordinal: 1, hls_1080: 'https://cache.libria.fun/1/1080/c.m3u8', hls_720: 'https://cache.libria.fun/1/720/b.m3u8' },
+      { id: 'e2', name: '', ordinal: 2 },
+    ],
+  }];
+  const cards = parseAnilibriaCards(payload);
+  assert.ok(Array.isArray(cards), 'rust parser must return cards');
+  assert.equal(cards.length, 1);
+  const card = cards[0];
+  assert.equal(card.anilibriaId, 9542);
+  assert.equal(card.title, 'Провожающая в последний путь Фрирен');
+  assert.equal(card.poster, 'https://anilibria.top/storage/releases/posters/9542/p.jpg');
+  assert.equal(card.playable, true);
+  assert.equal(card.isTV, true);
+  assert.equal(card.isAdult, false);
+  assert.equal(card.episodes.length, 2);
+  assert.equal(card.episodes[0].hls, 'https://cache.libria.fun/1/1080/c.m3u8');
+  assert.equal(card.episodes[1].hls, '');
+
+  // and the wrapped catalogue shape
+  const wrapped = parseAnilibriaCards({ data: payload, meta: { pagination: { total_page: 3 } } });
+  assert.equal(wrapped[0].anilibriaId, 9542);
+});
+
+test('the AniLibria client prefers the Rust parser', async t => {
+  const { clearAnilibriaCache, fetchAnilibriaCatalog } = await import('./anilibria.js');
+  const { loadRustCore } = await import('./rust-core.js');
+  await loadRustCore();
+  clearAnilibriaCache();
+  const original = globalThis.fetch;
+  t.after(() => { globalThis.fetch = original; });
+  globalThis.fetch = async () => ({
+    ok: true, status: 200,
+    json: async () => ({ data: [{
+      id: 9001, name: { main: 'Тест', english: 'Test' }, year: 2022, type: { value: 'TV' },
+      poster: { src: '/p.jpg' }, episodes: [{ id: 'e', ordinal: 1, hls_720: 'https://cdn/a.m3u8' }],
+    }], meta: { pagination: { total_page: 1 } } }),
+  });
+  const result = await fetchAnilibriaCatalog({ page: 1 });
+  assert.equal(result.items.length, 1);
+  assert.equal(result.items[0].anilibriaId, 9001);
+  assert.equal(result.items[0].cover, 'https://anilibria.top/p.jpg');
+  assert.equal(result.items[0].episodeList[0].hls, 'https://cdn/a.m3u8');
+  assert.equal(result.items[0].episodeList[0].quality, '720p');
+});

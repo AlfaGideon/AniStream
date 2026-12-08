@@ -17,7 +17,7 @@
 // Android WebView (where CapacitorHttp is used anyway).
 
 import { requestJson, firstWorking } from './http.js';
-import { pickQuality, scoreMatch, normalizeTitle } from './rust-core.js';
+import { pickQuality, scoreMatch, normalizeTitle, parseAnilibriaCards } from './rust-core.js';
 
 const SITE = 'https://anilibria.top';
 const API_BASES = [
@@ -165,11 +165,70 @@ export async function fetchAnilibriaCatalog({ page = 1, search = '', signal } = 
       ? await call('/anime/catalog/releases', { search: search.trim(), limit: PAGE_SIZE, page }, { signal })
       : await call('/anime/releases/latest', { limit: PAGE_SIZE }, { signal });
     const list = asList(payload);
+    // Parsing runs in the Rust core when WebAssembly is available; the JS
+    // mapper below is the fallback (and stays the reference implementation).
+    const fromCore = parseAnilibriaCards(payload, { maxCards: PAGE_SIZE + 8 });
+    const items = fromCore ? fromCore.map(fromRustCard) : list.map(mapAnilibriaRelease).filter(Boolean);
     return {
-      items: list.map(mapAnilibriaRelease).filter(Boolean),
+      items,
       hasNext: Boolean(payload?.meta?.pagination?.total_page > page) || (Array.isArray(payload) && list.length >= PAGE_SIZE),
     };
   });
+}
+
+/**
+ * Converts a card produced by the Rust core into the app's item shape. The
+ * core already resolved titles, posters and episode links; this only maps the
+ * compact field names and adds the app-level metadata.
+ */
+export function fromRustCard(card) {
+  const episodes = (card.episodes || []).map((episode, index) => ({
+    number: Number(episode.number) || index + 1,
+    title: episode.title || `Серия ${Number(episode.number) || index + 1}`,
+    hls: episode.hls || '',
+    quality: episode.q1080 ? '1080p' : episode.q720 ? '720p' : episode.q480 ? '480p' : '',
+    episodeId: '',
+    preview: '',
+    variants: [
+      { quality: '1080p', url: episode.q1080 || '' },
+      { quality: '720p', url: episode.q720 || '' },
+      { quality: '480p', url: episode.q480 || '' },
+    ].filter(variant => variant.url),
+  }));
+  return {
+    id: `anilibria-${card.anilibriaId}`,
+    anilibriaId: Number(card.anilibriaId),
+    anilistId: null,
+    malId: card.malId ? Number(card.malId) : null,
+    kitsuId: null,
+    title: card.title,
+    alt: card.alt || card.title,
+    russianTitle: card.russianTitle || card.title,
+    type: 'Аниме',
+    mediaType: 'ANIME',
+    format: card.isTV ? 'TV' : 'MOVIE',
+    year: String(card.year || '—'),
+    rating: card.isAdult ? '18+' : '—',
+    episodes: card.totalEpisodes ? `${card.totalEpisodes} серий` : '—',
+    totalEpisodes: Number(card.totalEpisodes) || episodes.length,
+    genres: [],
+    label: 'АНИМЕ · ANILIBRIA',
+    cover: card.poster || '',
+    banner: '',
+    description: 'Описание доступно на карточке AniLibria.',
+    url: `https://anilibria.top/anime/releases/release/${card.anilibriaId}`,
+    source: 'AniLibria',
+    sources: ['AniLibria'],
+    isAdult: Boolean(card.isAdult),
+    trailer: null,
+    relations: [],
+    popularity: (Number(card.yearNum) || 0) * 10 + episodes.length,
+    titleKey: card.russianTitle || card.title,
+    playable: Boolean(card.playable),
+    episodeList: episodes,
+    voice: [],
+    ageRating: card.isAdult ? 18 : 0,
+  };
 }
 
 /** One release with its playable episode list. */

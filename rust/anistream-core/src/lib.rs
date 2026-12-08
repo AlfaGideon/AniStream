@@ -27,6 +27,7 @@ fn panic(_info: &core::panic::PanicInfo) -> ! {
 }
 
 pub mod json;
+pub mod merge;
 pub mod release;
 pub mod vec;
 
@@ -354,4 +355,32 @@ pub extern "C" fn anilibria_cards(src_ptr: *const u8, src_len: usize, dst_ptr: *
     let written = out.len();
     if written >= dst_cap { return -2; }
     written as i32
+}
+
+/// Merges catalogue cards coming from several sources.
+///
+/// Input: `{"cards":[card, ...]}` where each card is the app's item shape
+/// (malId, russianTitle, title, mediaType, anilibriaId). Output: stats with the
+/// surviving card count, how many carried AniLibria playback data and how many
+/// duplicates were removed. The JS side keeps the card objects themselves, so
+/// no large payload crosses the boundary twice.
+#[no_mangle]
+pub extern "C" fn merge_cards(src_ptr: *const u8, src_len: usize, dst_ptr: *mut u8, dst_cap: usize) -> i32 {
+    if src_len == 0 || dst_ptr.is_null() || dst_cap == 0 { return -1; }
+    vec::reset();
+    let source = match core::str::from_utf8(slice(src_ptr, src_len)) {
+        Ok(text) => text,
+        Err(_) => return -1,
+    };
+    let json = match json::Json::parse(source) {
+        Some(parsed) => parsed,
+        None => return -1,
+    };
+    let list = json.path(1, "cards");
+    if list == json::NONE { return -1; }
+    let roots: vec::Vec<usize> = json.items(list).collect();
+    let result = merge::merge(&json, roots.as_slice());
+    let mut out = vec::Vec::from_raw(dst_ptr, dst_cap);
+    result.write_stats(&mut out);
+    out.len() as i32
 }
