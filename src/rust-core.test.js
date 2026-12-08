@@ -102,3 +102,20 @@ test('the AniLibria client prefers the Rust parser', async t => {
   assert.equal(result.items[0].episodeList[0].hls, 'https://cdn/a.m3u8');
   assert.equal(result.items[0].episodeList[0].quality, '720p');
 });
+
+test('merges catalogue cards in Rust: MAL id and folded title, videos stay separate', async () => {
+  const { mergeCatalogue, loadRustCore } = await import('./rust-core.js');
+  await loadRustCore();
+  const stats = mergeCatalogue([
+    { malId: 77, russianTitle: 'Провожающая в последний путь Фрирен', title: 'Frieren', mediaType: 'ANIME' },
+    { malId: 77, russianTitle: 'Провожающая в последний путь Фрирен', title: 'Frieren', mediaType: 'ANIME' },
+    { anilibriaId: 9542, russianTitle: 'провожающая в последний путь фрирен!', title: 'Frieren', mediaType: 'ANIME' },
+    { malId: 20, russianTitle: 'Наруто', title: 'Naruto', mediaType: 'ANIME' },
+    { russianTitle: 'Наруто', title: 'Naruto серия 1', mediaType: 'VIDEO' },
+  ]);
+  assert.ok(stats, 'rust merge must return stats');
+  assert.equal(stats.cards, 3);
+  assert.equal(stats.duplicates, 2);
+  assert.equal(stats.merged, 1);
+  assert.equal(mergeCatalogue([]), null);
+});

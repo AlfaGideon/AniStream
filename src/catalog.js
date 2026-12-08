@@ -3,6 +3,7 @@ import { vkEmbed } from './media-links.js';
 import { fetchAnilibriaCatalog } from './anilibria.js';
 import { withDeadline } from './http.js';
 import { offlineShelf, findSeed } from './offline-shelf.js';
+import { mergeCatalogue } from './rust-core.js';
 
 const ANILIST_URL = 'https://graphql.anilist.co';
 const JIKAN_URL = 'https://api.jikan.moe/v4';
@@ -403,6 +404,24 @@ export async function searchCatalog({query='',filter='Все',adult=false,page=1
     if(item.malId)byMalId.set(item.malId,item);
     byTitle.set(`${item.mediaType}:${item.titleKey}`,item);
   }
+  // Ask the Rust core how many distinct cards remain (dedupe by MAL id or
+  // folded title). The JS pass above already merged playback data into cards,
+  // so this only validates the result and gives the UI exact stats.
+  const mergeStats=mergeCatalogue(items);
+  if(mergeStats&&mergeStats.cards>0&&mergeStats.cards<items.length){
+    // Drop the duplicates the core identified, keeping the enriched survivors.
+    const seen=new Map();
+    for(const item of items){
+      const key=item.anilibriaId&&!item.malId?`al:${item.russianTitle}`:(item.malId?`mal:${item.malId}`:`title:${item.titleKey}:${item.mediaType}`);
+      const existing=seen.get(key);
+      if(!existing){seen.set(key,item);continue;}
+      // keep the card that knows more (playback data, richer metadata)
+      const score=entry=>(entry.anilibriaId?2:0)+(entry.source==='AniLibria'?0:1)+(entry.cover?1:0);
+      if(score(item)>score(existing))seen.set(key,item);
+    }
+    items.length=0;
+    items.push(...seen.values());
+  }
   items.sort((a,b)=>b.popularity-a.popularity);
   // Last line of defence: if the metadata catalogues are unreachable (typical
   // for RU mobile networks) the catalogue shows the bundled shelf instead of
@@ -426,7 +445,7 @@ export async function searchCatalog({query='',filter='Все',adult=false,page=1
   if(filter==='18+')health.push({name:'MyAnimeList / Jikan',status:'skipped',message:'18+ запрашивается только из AniList после подтверждения возраста.'},{name:'Kitsu',status:'skipped',message:'Публичный API Kitsu не отдаёт NSFW без авторизации.'});
   return {
     items,hasNext:sourceResults.some(result=>result.hasNext),
-    sources:successes.map(x=>x.name),health,shelfUsed,
+    sources:successes.map(x=>x.name),health,shelfUsed,mergeStats,
     warning:failed.length?`${failed.map(x=>`${x.name}: ${String(x.result.reason?.message||x.result.reason||'ошибка').slice(0,220)}`).join(' · ')}. Показаны результаты ответивших источников.`:'',
   };
 }

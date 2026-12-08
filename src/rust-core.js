@@ -155,6 +155,36 @@ export function parseAnilibriaCards(payload, { maxCards = 0 } = {}) {
   }
 }
 
+/**
+ * Deduplicates catalogue cards in Rust. Returns `{ cards, merged, duplicates }`
+ * or null when wasm is unavailable (the JS merge stays as the fallback).
+ */
+export function mergeCatalogue(cards = []) {
+  if (!instance || !Array.isArray(cards) || !cards.length) return null;
+  const payload = JSON.stringify({
+    cards: cards.map(card => ({
+      malId: card.malId || 0,
+      russianTitle: card.russianTitle || '',
+      title: card.title || '',
+      mediaType: card.mediaType || '',
+      anilibriaId: card.anilibriaId || 0,
+    })),
+  });
+  const encoded = textEncoder.encode(payload);
+  const inputPtr = 65536;
+  const outputPtr = 512 * 1024;
+  if (inputPtr + encoded.length > memory().length) return null;
+  memory().set(encoded, inputPtr);
+  const written = instance.merge_cards(inputPtr, encoded.length, outputPtr, 65536);
+  if (written <= 0) return null;
+  try {
+    const stats = JSON.parse(textDecoder.decode(memory().subarray(outputPtr, outputPtr + written)));
+    return stats;
+  } catch {
+    return null;
+  }
+}
+
 /** Counts playable episodes of an episode list. */
 export function countPlayable(episodes = []) {
   if (!instance) return episodes.filter(episode => episode?.hls).length;
