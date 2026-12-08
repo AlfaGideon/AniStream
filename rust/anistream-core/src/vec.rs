@@ -79,6 +79,23 @@ impl<T: Copy> Vec<T> {
     }
 }
 
+impl<T: Copy> core::ops::Index<usize> for Vec<T> {
+    type Output = T;
+    fn index(&self, index: usize) -> &T {
+        self.get(index).expect("index out of bounds")
+    }
+}
+
+impl<T: Copy> core::ops::IndexMut<usize> for Vec<T> {
+    fn index_mut(&mut self, index: usize) -> &mut T {
+        self.get_mut(index).expect("index out of bounds")
+    }
+}
+
+impl<T: Copy> Default for Vec<T> {
+    fn default() -> Self { Vec { ptr: core::ptr::null_mut(), len: 0, cap: 0, owns: false } }
+}
+
 /// Resets the slab. Called at the start of every exported wasm call.
 pub fn reset() {
     unsafe { OFFSET = 0; }
