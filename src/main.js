@@ -104,7 +104,6 @@ function visibleItems() {
     filter: state.page === 'manga' ? '' : state.filter,
     mangaPage: state.page === 'manga',
     playableOnly: state.page !== 'saved' && state.settings.playableOnly !== false,
-    saved: state.page === 'saved',
     genre: state.genreFilter,
     year: state.yearFilter,
     minRating: state.minRating,

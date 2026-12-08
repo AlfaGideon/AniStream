@@ -6,7 +6,7 @@
 //! an empty shelf. They live here now, in one place, with tests, and the JS side
 //! only asks the core for a mask.
 //!
-//! Input:  `{"filter":"Аниме","playableOnly":true,"genre":"","year":"","minRating":0,"minYear":0,"saved":false,
+//! Input:  `{"filter":"Аниме","playableOnly":true,"genre":"","year":"","minRating":0,"mangaPage":false,
 //!          "items":[{"type":"Аниме","mediaType":"ANIME","playable":true,"unplayable":false,
 //!                    "readable":true,"isAdult":false,"format":"TV","genres":["Драма"],"year":2023,"rating":"9.2"}]}`
 //! Output: `{"visible":N,"mask":[1,0,1,...]}` — one flag per input item.
@@ -31,8 +31,8 @@ struct Item {
     is_novel: bool,
     is_adult: bool,
     unplayable: bool,
+    /// False only when the app proved there is no reader link.
     readable: bool,
-    has_playback: bool,
     rating_tenths: u32,
     year: u32,
 }
@@ -43,7 +43,6 @@ pub struct Settings<'a> {
     genre: &'a str,
     year: &'a str,
     min_rating: u32,
-    saved_tab: bool,
     /// The manga page only lists manga and novels.
     manga_page: bool,
 }
@@ -82,6 +81,13 @@ fn parse_rating(text: &str) -> u32 {
     if seen_sep { value } else { value * 10 }
 }
 
+/// A flag that defaults to `true` when the field is absent (`readable`).
+fn optional_flag(json: &Json, node: usize, key: &str) -> bool {
+    let value = json.path(node, key);
+    if value == NONE { return true; }
+    json.truthy(value)
+}
+
 fn read_item(json: &Json, node: usize) -> Item {
     let media_type = json.str_path(node, "mediaType");
     let kind = json.str_path(node, "type");
@@ -99,19 +105,14 @@ fn read_item(json: &Json, node: usize) -> Item {
             || (adult_card && text_equals_ignore_case(format, "NOVEL")),
         is_adult: json.truthy(json.path(node, "isAdult")),
         unplayable: json.truthy(json.path(node, "unplayable")),
-        readable: !json.truthy(json.path(node, "readable")) || json.truthy(json.path(node, "readable")),
-        has_playback: json.truthy(json.path(node, "playable")) || json.usize_path(node, "anilibriaId") > 0,
+        readable: optional_flag(json, node, "readable"),
         rating_tenths: parse_rating(json.str_path(node, "rating")),
         year: json.usize_path(node, "year") as u32,
     }
 }
 
 /// The tab rule. Mirrors the `if (state.filter === ...)` chain exactly.
-fn matches_tab(item: &Item, filter: &str, manga_page: bool) -> bool {
-    if manga_page {
-        return text_equals_ignore_case(filter, FILTER_MANGA) || text_equals_ignore_case(filter, FILTER_NOVEL)
-            || true;
-    }
+fn matches_tab(item: &Item, filter: &str) -> bool {
     if text_equals_ignore_case(filter, FILTER_ANIME) { return item.is_anime; }
     if text_equals_ignore_case(filter, FILTER_MANGA) { return item.is_manga; }
     if text_equals_ignore_case(filter, FILTER_NOVEL) { return item.is_novel; }
@@ -128,12 +129,10 @@ fn matches_tab(item: &Item, filter: &str, manga_page: bool) -> bool {
 fn allowed_by_playable(item: &Item, playable_only: bool) -> bool {
     if !playable_only { return true; }
     if item.is_video { return true; }
-    if item.unplayable { return false; }
-    // An AniLibria card with playback data is playable even while `readable`
-    // is unknown, and a manga card without a reader link is still browseable.
-    let _ = item.has_playback;
-    let _ = item.readable;
-    true
+    // A card we proved unopenable goes away; anything else is still browseable.
+    // A manga card stays unless the reader link itself failed.
+    if item.is_manga || item.is_novel { return item.readable; }
+    !item.unplayable
 }
 
 fn matches_genre(json: &Json, node: usize, genre: &str) -> bool {
@@ -156,12 +155,10 @@ pub fn filter_catalogue(json: &Json, root: usize, out: &mut Vec<u8>) {
         genre: json.str_path(root, "genre"),
         year: json.str_path(root, "year"),
         min_rating: json.usize_path(root, "minRating") as u32,
-        saved_tab: json.truthy(json.path(root, "saved")),
         manga_page: json.truthy(json.path(root, "mangaPage")),
     };
     let list = json.path(root, "items");
     let mut visible = 0usize;
-    let mut total = 0usize;
 
     out.push(b'{');
     out.push(b'"');
@@ -173,16 +170,15 @@ pub fn filter_catalogue(json: &Json, root: usize, out: &mut Vec<u8>) {
     let mut mask: Vec<u8> = Vec::with_capacity(if list == NONE { 0 } else { 512 });
     if list != NONE {
         for node in json.items(list) {
-            total += 1;
             let item = read_item(json, node);
             let mut keep = true;
             if settings.manga_page {
                 keep = item.is_manga || item.is_novel;
             } else if !text_equals_ignore_case(settings.filter, FILTER_ALL)
                 && !text_equals_ignore_case(settings.filter, "Все") {
-                keep = matches_tab(&item, settings.filter, false);
+                keep = matches_tab(&item, settings.filter);
             }
-            if keep && !settings.saved_tab {
+            if keep {
                 keep = allowed_by_playable(&item, settings.playable_only);
             }
             if keep && !settings.genre.is_empty() {
@@ -209,11 +205,11 @@ pub fn filter_catalogue(json: &Json, root: usize, out: &mut Vec<u8>) {
     out.push(b'[');
     for index in 0..mask.len() {
         if index > 0 { out.push(b','); }
-        out.push(mask[index]);
+        // ASCII digit, not a raw byte: 1 is 0x01, '1' is 0x31.
+        out.push(b'0' + mask[index]);
     }
     out.push(b']');
     out.push(b'}');
-    let _ = total;
 }
 
 fn push_number(out: &mut Vec<u8>, value: u64) {

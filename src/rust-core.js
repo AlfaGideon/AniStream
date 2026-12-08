@@ -211,7 +211,7 @@ export function buildMangaPages(payload, { dataSaver = false } = {}) {
  * back a mask. Returns null when wasm is unavailable so the caller keeps the
  * JS implementation.
  */
-export function filterCards({ filter = '', playableOnly = true, genre = '', year = '', minRating = 0, saved = false, mangaPage = false, items = [] } = {}) {
+export function filterCards({ filter = '', playableOnly = true, genre = '', year = '', minRating = 0, mangaPage = false, items = [] } = {}) {
   if (!instance || !Array.isArray(items)) return null;
   const payload = JSON.stringify({
     filter: String(filter || ''),
@@ -219,7 +219,6 @@ export function filterCards({ filter = '', playableOnly = true, genre = '', year
     genre: String(genre || ''),
     year: String(year || ''),
     minRating: Number(minRating) || 0,
-    saved: Boolean(saved),
     mangaPage: Boolean(mangaPage),
     items: items.map(item => ({
       type: String(item?.type || ''),
