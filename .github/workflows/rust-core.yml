@@ -29,19 +29,11 @@ jobs:
           rustup default stable
           rustc --version
 
-      - name: Publish cargo output
-        if: always()
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          COMMENT_ISSUE_TITLE: CI logs
-          COMMENT_FILE: /tmp/cargo-test.log
-          COMMENT_HEADING: rust-core cargo test
-        run: node scripts/post-run-comment.mjs || true
-
       - name: Unit tests (native)
         working-directory: rust/anistream-core
         run: |
           set +e
+          : > /tmp/cargo-test.log
           cargo test --release 2>&1 | tee /tmp/cargo-test.log
           status=${PIPESTATUS[0]}
           {
@@ -51,6 +43,15 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
           exit $status
+
+      - name: Publish cargo output
+        if: always()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          COMMENT_ISSUE_TITLE: CI logs
+          COMMENT_FILE: /tmp/cargo-test.log
+          COMMENT_HEADING: rust-core cargo test
+        run: node scripts/post-run-comment.mjs
 
       - name: Build WASM (no_std)
         working-directory: rust/anistream-core
