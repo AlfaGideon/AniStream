@@ -78,6 +78,7 @@ jobs:
       # publishes the same files.
       - name: Commit snapshot for Pages
         if: ${{ vars.PAGES_DEPLOY_FROM_BRANCH != 'true' }}
+        continue-on-error: true
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
@@ -89,17 +90,42 @@ jobs:
             echo "Snapshot is unchanged."
           fi
 
+  deploy:
+    # Artifact deployment goes through the `github-pages` environment, which
+    # only accepts `main`. Enable it after merging by setting the repository
+    # variable PAGES_DEPLOY_FROM_BRANCH=true.
+    if: ${{ vars.PAGES_DEPLOY_FROM_BRANCH == 'true' }}
+    needs: publish
+    runs-on: ubuntu-24.04
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - name: Check out project
+        uses: actions/checkout@v7
+
+      - name: Build TMDB snapshot for the artifact
+        env:
+          TMDB_BEARER_TOKEN: ${{ secrets.TMDB_BEARER_TOKEN }}
+          TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
+          TMDB_REGIONS: ${{ vars.TMDB_REGIONS || 'RU,US,GB,DE,FR,JP,UA,KZ,BY' }}
+          TMDB_LIMIT: ${{ github.event.inputs.limit || '120' }}
+        run: |
+          mkdir -p pages
+          node scripts/build-tmdb-api.mjs --limit="${TMDB_LIMIT}"
+          if [ ! -f pages/tmdb/index.json ]; then
+            mkdir -p pages/tmdb
+            printf '{"available":false,"reason":"TMDB key is not configured on this repository"}' > pages/tmdb/index.json
+          fi
+
       - name: Configure Pages
-        if: ${{ vars.PAGES_DEPLOY_FROM_BRANCH == 'true' }}
         uses: actions/configure-pages@v5
 
       - name: Upload Pages artifact
-        if: ${{ vars.PAGES_DEPLOY_FROM_BRANCH == 'true' }}
         uses: actions/upload-pages-artifact@v3
         with:
           path: pages
 
       - name: Deploy to GitHub Pages
         id: deploy
-        if: ${{ vars.PAGES_DEPLOY_FROM_BRANCH == 'true' }}
         uses: actions/deploy-pages@v4
