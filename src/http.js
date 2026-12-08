@@ -63,6 +63,21 @@ export async function requestJson(url, { method = 'GET', headers = {}, data, sig
   }
 }
 
+/**
+ * Hard timeout around any promise. A blocked mobile network can leave a
+ * request pending forever, which used to freeze the catalogue on its
+ * skeleton screen; this guarantees every call settles.
+ */
+export function withDeadline(promise, ms = 9000, message = 'Источник не ответил вовремя') {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(Object.assign(new Error(message), { code: 'TIMEOUT' })), ms);
+    Promise.resolve(promise).then(
+      value => { clearTimeout(timer); resolve(value); },
+      error => { clearTimeout(timer); reject(error); },
+    );
+  });
+}
+
 /** Try several base hosts in order; the first that answers wins. */
 export async function firstWorking(bases, run, { onError } = {}) {
   let lastError = null;

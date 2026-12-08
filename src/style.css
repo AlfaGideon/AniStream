@@ -105,3 +105,15 @@
 .resume-head small{color:#8f919c;font-size:8px}
 .resume-track{height:3px;margin-top:9px;border-radius:99px;background:#ffffff14;overflow:hidden}
 .resume-track span{display:block;height:100%;border-radius:99px;background:linear-gradient(90deg,#fa425b,#ff8a97)}
+
+/* ---- RuTube fallback episode cards (in-app iframe playback) ---- */
+.rutube-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px;padding:12px 14px}
+.rutube-card{display:flex;flex-direction:column;gap:4px;padding:0;border:1px solid var(--line);border-radius:10px;background:#0f1016;color:#d9dae1;text-align:left;overflow:hidden}
+.rutube-card img{width:100%;aspect-ratio:16/9;object-fit:cover;display:block}
+.rutube-card .rutube-placeholder{display:grid;place-items:center;aspect-ratio:16/9;background:#171922;color:#fa5366;font-size:20px}
+.rutube-card .rutube-title{font-size:10px;line-height:1.35;padding:0 9px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.rutube-card small{font-size:8px;color:#82848f;padding:0 9px 9px}
+.rutube-card:hover{border-color:#fa536673}
+.rutube-card:hover .rutube-title{color:#fff}
+#media-embed iframe{width:100%;aspect-ratio:16/9;border:0;border-radius:12px;display:block}
+#media-embed{display:none}

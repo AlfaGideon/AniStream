@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mapAnilibriaTitle, pickHls, pickQuality, fetchAnilibriaCatalog, fetchAnilibriaTitle, clearAnilibriaCache } from './anilibria.js';
+import { mapAnilibriaTitle, pickHls, pickQuality, fetchAnilibriaCatalog, fetchAnilibriaTitle, clearAnilibriaCache, rankMatches, findAnilibriaMatches } from './anilibria.js';
 
 const rawTitle = {
   id: 9000,
@@ -72,4 +72,32 @@ test('title endpoint enriches episodes with playable HLS links', async t => {
   assert.equal(item.episodeList[0].hls, 'https://cache.libria.fun/videos/media/ts/9000/1/1080/a.m3u8');
   assert.equal(item.episodeList[1].hls, '');
   assert.equal(item.episodeList[0].quality, '1080p');
+});
+
+test('ranks an exact Russian title above a fuzzy match', () => {
+  const matches = [
+    { russianTitle: 'Магическая битва: Фильм', alt: 'Jujutsu Kaisen 0' },
+    { russianTitle: 'Магическая битва', alt: 'Jujutsu Kaisen' },
+    { russianTitle: 'Битва', alt: 'Battle' },
+  ];
+  assert.equal(rankMatches(matches, 'Магическая битва')[0].alt, 'Jujutsu Kaisen');
+  assert.equal(rankMatches(matches, 'Jujutsu Kaisen 0')[0].alt, 'Jujutsu Kaisen 0');
+  assert.deepEqual(rankMatches(matches, ''), matches);
+});
+
+test('search falls through to the second page before reporting nothing', async t => {
+  clearAnilibriaCache();
+  const original = globalThis.fetch;
+  t.after(() => { globalThis.fetch = original; });
+  let calls = 0;
+  globalThis.fetch = async () => {
+    calls += 1;
+    const page1 = calls === 1;
+    return { ok: true, status: 200, json: async () => (page1
+      ? { list: [], pagination: [{ total_page: 2 }] }
+      : { list: [{ ...rawTitle, names: { ru: 'Фрирен', en: 'Frieren' } }], pagination: [{ total_page: 2 }] }) };
+  };
+  const matches = await findAnilibriaMatches('Фрирен');
+  assert.equal(matches.length, 1);
+  assert.equal(calls, 2);
 });

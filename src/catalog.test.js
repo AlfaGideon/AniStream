@@ -21,10 +21,11 @@ test('combines catalogue results and keeps the AniList entry for a shared MAL id
     return response({ data: [], included: [], links: {} });
   };
   const result = await searchCatalog({ filter: 'Аниме', page: 1 });
-  assert.equal(result.items.length, 1);
-  assert.equal(result.items[0].title, 'Example title');
+  const live = result.items.filter(item => !item.shelf);
+  assert.equal(live.length, 1);
+  assert.equal(live[0].title, 'Example title');
   assert.equal(result.items[0].source, 'AniList');
-  assert.deepEqual(result.items[0].sources, ['AniList', 'MyAnimeList · Jikan']);
+  assert.deepEqual(live[0].sources, ['AniList', 'MyAnimeList · Jikan']);
   assert.equal(result.hasNext, true);
   assert.deepEqual(result.sources, ['AniList', 'MyAnimeList / Jikan', 'Kitsu', 'AniLibria']);
   assert.equal(result.health.filter(source => ['AniList','MyAnimeList / Jikan','Kitsu'].includes(source.name)).every(source => source.status === 'ok'), true);
@@ -80,8 +81,9 @@ test('returns a useful error if every metadata source is unavailable', async t =
   const originalFetch = globalThis.fetch;
   t.after(() => { globalThis.fetch = originalFetch; });
   globalThis.fetch = async () => { throw new Error('offline'); };
-  // AniList, Jikan, Kitsu and AniLibria all fail -> the call must reject
-  await assert.rejects(searchCatalog({ filter: 'Аниме', page: 1 }), /offline|Failed to fetch|AniLibria/);
+  // Anime grids are backstopped by the bundled shelf, so the manga grid is
+  // the place where a total outage must surface as an error.
+  await assert.rejects(searchCatalog({ filter: 'Манга', page: 1 }), /offline|Failed to fetch|AniLibria|не ответил/);
 });
 
 test('keeps the catalogue alive when AniList is blocked but AniLibria answers', async t => {
@@ -100,9 +102,10 @@ test('keeps the catalogue alive when AniList is blocked but AniLibria answers', 
     throw new Error('Failed to fetch');
   };
   const result = await searchCatalog({ filter: 'Аниме', page: 1 });
-  assert.equal(result.items.length, 1);
-  assert.equal(result.items[0].source, 'AniLibria');
-  assert.equal(result.items[0].playable, true);
+  const live=result.items.filter(item=>!item.shelf);
+  assert.equal(live.length, 1);
+  assert.equal(live[0].source, 'AniLibria');
+  assert.equal(result.items.find(item=>!item.shelf).playable, true);
   assert.match(result.warning, /AniList/);
 });
 
@@ -142,11 +145,12 @@ test('uses Kitsu public catalog data when it has an entry not returned by the ot
     throw new Error(`Unexpected URL ${href}`);
   };
   const result=await searchCatalog({filter:'Аниме',page:1});
-  assert.equal(result.items.length,1);
-  assert.equal(result.items[0].source,'Kitsu');
-  assert.deepEqual(result.items[0].sources,['Kitsu']);
-  assert.equal(result.items[0].malId,1735);
-  assert.equal(result.items[0].streamingUrl,'https://kitsu.io/api/edge/anime/1555/streaming-links');
+  const live=result.items.filter(item=>!item.shelf);
+  assert.equal(live.length,1);
+  assert.equal(live[0].source,'Kitsu');
+  assert.deepEqual(live[0].sources,['Kitsu']);
+  assert.equal(live[0].malId,1735);
+  assert.equal(live[0].streamingUrl,'https://kitsu.io/api/edge/anime/1555/streaming-links');
 });
 
 test('resolves official provider links and normalizes them to HTTPS', async t => {
@@ -370,4 +374,49 @@ test('queries RuTube public API and builds embeddable video cards', async t => {
   assert.equal(video.episodes, '24:00');
   assert.match(rutubeUrl, /query=%D0%A4%D1%80%D0%B8%D1%80%D0%B5%D0%BD/);
   assert.equal(result.health.find(source => source.name === 'RuTube').status, 'ok');
+});
+
+test('never hangs when every source hangs (blocked RU network)', async t => {
+  const { clearAnilibriaCache } = await import('./anilibria.js');
+  clearAnilibriaCache();
+  const originalFetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = originalFetch; });
+  // A blocked TLS handshake can leave requests pending forever.
+  globalThis.fetch = () => new Promise(() => {});
+  const started = Date.now();
+  const result = await searchCatalog({ filter: 'Аниме', page: 1 });
+  const elapsed = Date.now() - started;
+  assert.ok(elapsed < 12000, `catalogue must settle fast, took ${elapsed}ms`);
+  assert.ok(result.items.length >= 20, 'bundled shelf must fill the catalogue');
+  assert.equal(result.shelfUsed, true);
+  assert.equal(result.items[0].shelf, true);
+  assert.ok(result.items.every(item => item.russianTitle), 'shelf cards need Russian titles');
+});
+
+test('bundled shelf fills the catalogue when every source is blocked', async t => {
+  const { clearAnilibriaCache } = await import('./anilibria.js');
+  clearAnilibriaCache();
+  const originalFetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = originalFetch; });
+  globalThis.fetch = async () => { throw new TypeError('Failed to fetch'); };
+  const result = await searchCatalog({ filter: 'Аниме', page: 1 });
+  assert.equal(result.shelfUsed, true);
+  assert.ok(result.items.length >= 20);
+  assert.ok(result.items.some(item => item.malId === 52991));
+  assert.ok(result.warning.length > 0, 'user must be told that sources are down');
+});
+
+test('a single live result is topped up so the grid is never nearly empty', async t => {
+  const { clearAnilibriaCache } = await import('./anilibria.js');
+  clearAnilibriaCache();
+  const originalFetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = originalFetch; });
+  globalThis.fetch = async url => {
+    if (String(url).includes('graphql.anilist.co')) return response({ data: { Page: { pageInfo: { hasNextPage: false }, media: [anilistItem()] } } });
+    throw new TypeError('Failed to fetch');
+  };
+  const result = await searchCatalog({ filter: 'Аниме', page: 1 });
+  assert.equal(result.shelfUsed, true);
+  assert.ok(result.items.length >= 12, 'grid must be filled, not nearly empty');
+  assert.ok(result.items.some(item => !item.shelf), 'the live card must survive the top-up');
 });

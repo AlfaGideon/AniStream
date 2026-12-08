@@ -6,7 +6,9 @@ import { buildWatchPlan, nextEpisodeLabel } from './watch-links.js';
 import { fetchRussianTitles } from './localization.js';
 import { readProgress, writeProgress, upsertProgress, removeProgress, resumeLabel, progressPercent } from './progress.js';
 import { fetchTmdbFeed, fetchTmdbTitle } from './tmdb.js';
-import { fetchAnilibriaTitle, findAnilibriaMatches } from './anilibria.js';
+import { fetchAnilibriaTitle, findAnilibriaMatches, rankMatches } from './anilibria.js';
+import { findRutubeEpisodes } from './catalog.js';
+import { offlineShelf } from './offline-shelf.js';
 import { connectVk, disconnectVk, getVkAccessToken, refreshVkAccessToken, initializeVkAuth, isVkConnected } from './vk-auth.js';
 import { App as CapacitorApp } from '@capacitor/app';
 
@@ -14,7 +16,7 @@ const state = {
   page: 'home', query: '', filter: 'Аниме', sourceFilter: 'Все источники', genreFilter: '', yearFilter: '', minRating: '0', adult: false, pendingFilter: null,
   items: [], saved: new Map(), modal: null, loading: true, searchPending: false,
   error: '', warning: '', hasNext: false, pageNum: 1, sources: [], sourceHealth: [], requestId: 0,
-  providerLinks: [], providerStatus: 'idle', player: { itemId: '', episodeIndex: 0, source: '', status: 'idle', error: '', title: '', qualities: [] }, providerError: '', providerEmbed: null, vkSearchOpen: false, vkConnected: false, vkAuthStatus: '', updateCheck: null, russianTitles: new Map(), progress: [], tmdb: { region: 'RU', items: [], available: false, loading: false, generatedAt: '' }, tmdbProviders: new Map(),
+  providerLinks: [], providerStatus: 'idle', player: { itemId: '', episodeIndex: 0, source: '', status: 'idle', error: '', title: '', qualities: [] }, fallbackEpisodes: [], providerError: '', providerEmbed: null, vkSearchOpen: false, vkConnected: false, vkAuthStatus: '', updateCheck: null, russianTitles: new Map(), progress: [], tmdb: { region: 'RU', items: [], available: false, loading: false, generatedAt: '' }, tmdbProviders: new Map(),
   reader: { itemId: '', pages: [], index: 0, loading: false, error: '' },
   settings: { autoplay: false, quality: 'Авто', theme: 'Тёмная', blur: true, notifications: true, youtubeApiKey: '', region: 'RU' },
 };
@@ -217,6 +219,7 @@ function renderModal() {
     const isVideoResult=t.mediaType==='VIDEO';
     const plan=buildWatchPlan(t,{providerLinks:state.providerLinks});
     const player=state.player;
+    const embedUrl=player.embedUrl||'';
     const episodes=t.episodeList||[];
     const currentEpisode=episodes[player.episodeIndex]||null;
     const inApp=Boolean(episodes.length);
@@ -226,14 +229,16 @@ function renderModal() {
     const playerState = player.status==='loading'?'<div class="player-status"><span class="loader"></span>Загружаем серию…</div>':player.status==='error'?`<div class="provider-error">${esc(player.error)}</div>`:'';
     const sourceLine = inApp?`<div class="player-source-line"><span class="live-dot"></span>Встроенный плеер · AniLibria${t.voice?.length?` · ${esc(t.voice.join(', '))}`:''}${currentEpisode?` · серия ${currentEpisode.number}`:''}</div>`:'';
 
+    const fallback = (state.fallbackEpisodes||[]).filter(video=>video.videoEmbedUrl);
+    const fallbackSection = fallback.length?`<div class="watch-block"><div class="watch-heading"><span class="modal-overline">СЕРИИ НА RUTUBE · ВНУТРИ ПРИЛОЖЕНИЯ</span><small>${fallback.length}</small></div><div class="rutube-grid">${fallback.map(video=>`<button class="rutube-card" type="button" data-rutube-embed="${esc(video.videoEmbedUrl)}" data-rutube-title="${esc(video.title||'')}">${video.cover?`<img src="${esc(safeUrl(video.cover))}" alt="" loading="lazy">`:'<span class="rutube-placeholder">▶</span>'}<span class="rutube-title">${esc(video.title||'Видео RuTube')}</span><small>${esc(video.episodes||'')}</small></button>`).join('')}</div></div>`:'';
     const providerState=state.providerStatus==='loading'?'<div class="provider-loading"><span class="loader"></span>Ищем официальные страницы…</div>':state.providerStatus==='error'?`<div class="provider-error">${esc(state.providerError)}</div>`:'';
     const officialSection=plan.official.length?`<details class="watch-block collapsible" ${inApp?'':'open'}><summary><span class="modal-overline">ОФИЦИАЛЬНЫЕ СТРАНИЦЫ</span><small>${plan.official.length}</small></summary><div class="watch-links">${plan.official.map((link,index)=>`<div class="watch-link-row"><button class="watch-link" type="button" data-provider-play="${index}">${esc(link.name)}<small>${esc([link.subs.length?`субтитры: ${link.subs.join(', ')}`:'',link.dubs.length?`дубляж: ${link.dubs.join(', ')}`:''].filter(Boolean).join(' · ')||link.origin)}</small></button><a class="watch-open" href="${esc(safeUrl(link.url))}" target="_blank" rel="noreferrer" aria-label="Открыть ${esc(link.name)} в браузере">↗</a></div>`).join('')}</div></details>`:'';
-    const platformSection=plan.search.length?`<details class="watch-block collapsible"><summary><span class="modal-overline">ДРУГИЕ ИСТОЧНИКИ</span><small>поиск по «${esc(title)}»</small></summary><div class="watch-links">${plan.search.map(link=>`<a class="watch-link subtle" href="${esc(safeUrl(link.url))}" target="_blank" rel="noreferrer">${esc(link.name)} ↗</a>`).join('')}</div></details>`:'';
+    const platformSection=plan.search.length?`<details class="watch-block collapsible" open><summary><span class="modal-overline">НАЙТИ ВРУЧНУЮ</span><small>поиск по «${esc(title)}»</small></summary><div class="watch-links">${plan.search.map(link=>`<a class="watch-link subtle" href="${esc(safeUrl(link.url))}" target="_blank" rel="noreferrer">${esc(link.name)} ↗</a>`).join('')}</div></details>`:'';
 
     return `<div class="modal-backdrop" data-dismiss><section class="modal player-modal" role="dialog" aria-modal="true"><div class="player-top"><span class="player-brand">${icon('play',16)} AniStream <i>·</i> ${esc(title)}</span><button class="close-btn" data-close>${icon('close')}</button></div>
       ${isVideoResult?'':`${sourceLine}${controls}${playerState}`}
-      <div class="owned-player"><video id="owned-video" controls playsinline preload="metadata" poster="/hero-cinematic.jpg"></video><div id="media-embed" class="media-embed" ${t.videoEmbedUrl?'style="display:block"':''}>${t.videoEmbedUrl?`<iframe src="${esc(safeUrl(t.videoEmbedUrl))}" title="${esc(t.title)}" allow="autoplay; encrypted-media; picture-in-picture; fullscreen" allowfullscreen referrerpolicy="strict-origin-when-cross-origin"></iframe>`:''}</div>${inApp?'':`<div class="owned-player-empty ${t.videoEmbedUrl?'is-hidden':''}"><span>${icon('play',28)}</span><b>${isVideoResult?'Видео-карточка':'Плеер AniStream'}</b><small>${isVideoResult?'Открой карточку, чтобы воспроизвести видео внутри приложения':'Выбери серию выше, если она доступна, или открой источник'}</small></div>`}</div>
-      ${officialSection}${platformSection}
+      <div class="owned-player"><video id="owned-video" controls playsinline preload="metadata" poster="/hero-cinematic.jpg"></video><div id="media-embed" class="media-embed" ${(t.videoEmbedUrl||embedUrl)?'style="display:block"':''}>${(embedUrl||t.videoEmbedUrl)?`<iframe src="${esc(safeUrl(embedUrl||t.videoEmbedUrl))}" title="${esc(t.title)}" allow="autoplay; encrypted-media; picture-in-picture; fullscreen" allowfullscreen referrerpolicy="strict-origin-when-cross-origin"></iframe>`:''}</div>${inApp?'':`<div class="owned-player-empty ${(t.videoEmbedUrl||embedUrl)?'is-hidden':''}"><span>${icon('play',28)}</span><b>${isVideoResult?'Видео-карточка':'Плеер AniStream'}</b><small>${isVideoResult?'Открой карточку, чтобы воспроизвести видео внутри приложения':'Выбери серию выше, если она доступна, или открой источник'}</small></div>`}</div>
+      ${fallbackSection}${officialSection}${platformSection}
       ${t.mediaType==='MANGA'?mangaReader(t):''}
       </section></div>`;
   }
@@ -258,12 +263,21 @@ loadTmdbFeed();
   }));
   document.querySelectorAll('[data-open]').forEach(el=>el.addEventListener('click',e=>{e.stopPropagation();const item=findItem(el.dataset.open);if(item){if(item.mediaType==='VIDEO'){state.modal={type:'watch',item};state.providerLinks=[];state.providerStatus='done';state.providerError='';state.providerEmbed=null;state.vkSearchOpen=false;saveProgressEntry(item.id);render();}else{state.modal={type:'title',item};state.providerLinks=[];render();loadProviderLinks(item);loadTmdbProviders(item);}}}));
   document.querySelectorAll('[data-save]').forEach(el=>el.addEventListener('click',e=>{e.stopPropagation();toggleSaved(el.dataset.save);}));
-  document.querySelectorAll('[data-watch]').forEach(el=>el.addEventListener('click',e=>{e.stopPropagation();const item=findItem(el.dataset.watch);if(item){const isVideo=item.mediaType==='VIDEO';const previous=state.progress.find(entry=>entry.id===item.id);state.modal={type:'watch',item};state.providerLinks=[];state.providerStatus=isVideo?'done':'loading';state.providerError='';state.providerEmbed=null;state.vkSearchOpen=false;state.player={itemId:item.id,episodeIndex:0,source:'',status:'idle',error:'',title:'',qualities:[]};saveProgressEntry(item.id);render();loadProviderLinks(item);loadTmdbProviders(item);
+  document.querySelectorAll('[data-watch]').forEach(el=>el.addEventListener('click',e=>{e.stopPropagation();const item=findItem(el.dataset.watch);if(item){const isVideo=item.mediaType==='VIDEO';const previous=state.progress.find(entry=>entry.id===item.id);state.modal={type:'watch',item};state.providerLinks=[];state.providerStatus=isVideo?'done':'loading';state.providerError='';state.providerEmbed=null;state.vkSearchOpen=false;state.player={itemId:item.id,episodeIndex:0,source:'',status:'idle',error:'',title:'',qualities:[]};state.fallbackEpisodes=[];saveProgressEntry(item.id);render();loadProviderLinks(item);loadTmdbProviders(item);
     if(!isVideo){
       const startAt=previous?.lastPosition||0;
       if(item.anilibriaId){const index=Math.max(0,(previous?.episode||1)-1);startAnilibriaPlayback(item,{episodeIndex:index,startAt});}
       else resolveInAppSource(item,{episodeIndex:Math.max(0,(previous?.episode||1)-1),startAt});
     }}}));
+  document.querySelectorAll('[data-rutube-embed]').forEach(el=>el.addEventListener('click',()=>{
+    const video=document.querySelector('#owned-video');
+    if(video){video.pause();video.removeAttribute('src');video.load();}
+    if(activeHls){activeHls.destroy();activeHls=null;}
+    // The embed lives in state so re-rendering cannot wipe the player.
+    state.player={...state.player,status:'ready',error:'',source:'RuTube',embedUrl:el.dataset.rutubeEmbed||''};
+    render();
+  }));
+  document.querySelectorAll('[data-retry-catalog]').forEach(el=>el.addEventListener('click',()=>{state.error='';loadCatalog(true);}));
   document.querySelectorAll('[data-provider-play]').forEach(el=>el.addEventListener('click',()=>{const link=state.providerLinks[Number(el.dataset.providerPlay)];if(link){state.providerEmbed=link;state.vkSearchOpen=false;render();}}));
   document.querySelectorAll('[data-episode-index]').forEach(el=>el.addEventListener('click',()=>{
     const item=state.modal?.item;
@@ -457,7 +471,7 @@ async function playStream(url, { title='', startAt=0 } = {}) {
   video.pause();video.removeAttribute('src');video.load();
   const showError=message=>{state.player={...state.player,status:'error',error:message};render();};
   if(!url){showError('Ссылка на видео не найдена.');return;}
-  state.player={...state.player,status:'loading',error:''};
+  state.player={...state.player,status:'loading',error:'',embedUrl:''};
   render();
   const isHls=/\.m3u8(?:$|[?#])/i.test(url);
   // Android WebView (and iOS Safari) can play HLS natively. Preferring the
@@ -518,8 +532,21 @@ async function resolveInAppSource(item, { episodeIndex=0, startAt=0 } = {}) {
   state.player={...state.player,itemId:item.id,status:'loading',error:''};
   render();
   const matches=await findAnilibriaMatches(item.russianTitle||item.title);
-  const exact=matches.find(match=>match.russianTitle===item.russianTitle)||matches[0];
-  if(!exact){state.player={...state.player,status:'error',error:'В AniLibria нет этого тайтла. Ниже — официальные источники и поиск.'};render();return;}
+  const exact=rankMatches(matches,item.russianTitle||item.title)[0];
+  if(!exact){
+    // AniLibria has no match: try RuTube episodes, which also play in-app.
+    state.player={...state.player,status:'loading',error:''};render();
+    const rutube=await findRutubeEpisodes(item.russianTitle||item.title);
+    if(state.modal?.item?.id!==item.id)return;
+    if(rutube.length){
+      state.fallbackEpisodes=rutube;
+      state.player={...state.player,status:'idle',error:''};
+      render();
+      return;
+    }
+    state.player={...state.player,status:'error',error:'Серии не нашлись ни в AniLibria, ни на RuTube. Ниже — официальные страницы и поиск.'};
+    render();return;
+  }
   await startAnilibriaPlayback(item,{anilibriaId:exact.anilibriaId,episodeIndex,startAt});
 }
 
@@ -618,6 +645,16 @@ async function loadCatalog(reset=true) {
   if(reset){state.pageNum=1;state.items=[];state.hasNext=false;state.warning='';}
   state.loading=true;state.searchPending=false;state.error='';render();
   const page=reset?1:state.pageNum+1;
+  // Hard UI deadline: even if a platform call hangs, the grid must resolve.
+  const deadline=setTimeout(()=>{
+    if(request!==state.requestId)return;
+    if(!state.items.length){
+      state.items=offlineShelf();
+      state.warning='Каталоги не ответили за 20 секунд — показана встроенная подборка. Проверьте соединение и обновите экран.';
+    }
+    state.loading=false;
+    render();
+  },20000);
   try {
     let vkAccessToken='';
     try{vkAccessToken=await getVkAccessToken();state.vkConnected=isVkConnected();}
@@ -626,12 +663,13 @@ async function loadCatalog(reset=true) {
     const result=await searchCatalog({query:state.query.trim(),filter:state.filter,adult:state.adult,page,signal:controller.signal,sourceFilter:state.sourceFilter,videoQuery,videoCredentials:{youtubeApiKey:state.settings.youtubeApiKey,vkAccessToken},refreshVkAccessToken});
     if(request!==state.requestId)return;
     state.items=reset?result.items:[...state.items,...result.items.filter(item=>!state.items.some(old=>old.id===item.id))];
-    state.pageNum=page;state.hasNext=result.hasNext;state.sources=result.sources;state.sourceHealth=result.health;state.warning=result.warning;
+    state.pageNum=page;state.hasNext=result.hasNext;state.sources=result.sources;state.sourceHealth=result.health;state.warning=result.warning;state.shelfUsed=Boolean(result.shelfUsed);
     localizeItems(state.items,request).catch(()=>{});
   } catch(error) {
     if(error.name==='AbortError')return;
     state.error=error.message||'Не удалось связаться с источниками.';
   } finally {
+    clearTimeout(deadline);
     if(request===state.requestId){state.loading=false;render();}
   }
 }

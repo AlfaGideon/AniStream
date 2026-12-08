@@ -58,6 +58,21 @@ export function pickQuality(episode) {
   return '';
 }
 
+/** Ranks AniLibria search results against the requested title. */
+export function rankMatches(matches, title) {
+  const needle = String(title || '').trim().toLowerCase();
+  if (!needle) return matches;
+  const score = item => {
+    const ru = String(item.russianTitle || '').toLowerCase();
+    const en = String(item.alt || '').toLowerCase();
+    if (ru === needle || en === needle) return 0;
+    if (ru.startsWith(needle) || en.startsWith(needle)) return 1;
+    if (ru.includes(needle) || en.includes(needle)) return 2;
+    return 3;
+  };
+  return [...matches].sort((a, b) => score(a) - score(b));
+}
+
 /** Normalize one AniLibria title into the app's catalogue item shape. */
 export function mapAnilibriaTitle(title) {
   if (!title || !title.id) return null;
@@ -144,7 +159,10 @@ export async function fetchAnilibriaCatalog({ page = 1, search = '', signal } = 
     const list = Array.isArray(payload) ? payload : (payload?.list || payload?.data || []);
     return {
       items: list.map(mapAnilibriaTitle).filter(Boolean),
-      hasNext: Array.isArray(payload?.pagination) ? payload.pagination.some(part => part?.total_page > page) : list.length >= limit,
+      hasNext: Array.isArray(payload?.pagination)
+        // AniLibria returns pagination as an array of {total_page} entries.
+        ? payload.pagination.some(part => Number(part?.total_page) > page)
+        : Boolean(payload?.total_page > page) || list.length >= limit,
     };
   });
 }
@@ -176,9 +194,16 @@ export async function findAnilibriaMatches(title, { signal } = {}) {
   const query = String(title || '').trim();
   if (!query) return [];
   try {
-    const { items } = await fetchAnilibriaCatalog({ search: query, signal });
-    return items;
-  } catch { return []; }
+    const { items, hasNext } = await fetchAnilibriaCatalog({ search: query, signal });
+    if (items.length) return items;
+    // Nothing on page 1: the query may still exist further down or be spelled
+    // differently, so try a second page before giving up.
+    if (hasNext) {
+      const second = await fetchAnilibriaCatalog({ search: query, page: 2, signal });
+      if (second.items.length) return second.items;
+    }
+  } catch { /* fall through to an empty result */ }
+  return [];
 }
 
 export function clearAnilibriaCache() { cache.clear(); }

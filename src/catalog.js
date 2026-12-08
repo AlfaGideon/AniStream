@@ -1,11 +1,16 @@
 import { Capacitor, CapacitorHttp } from '@capacitor/core';
 import { vkEmbed } from './media-links.js';
 import { fetchAnilibriaCatalog } from './anilibria.js';
+import { withDeadline } from './http.js';
+import { offlineShelf, findSeed } from './offline-shelf.js';
 
 const ANILIST_URL = 'https://graphql.anilist.co';
 const JIKAN_URL = 'https://api.jikan.moe/v4';
 const KITSU_URL = 'https://kitsu.io/api/edge';
 const PAGE_SIZE = 18;
+const SOURCE_DEADLINE_MS = 9000;
+// Fewer live titles than this and the bundled shelf tops the grid up.
+const SHELF_MIN_ITEMS = 12;
 const VIDEO_CACHE_TTL = 5 * 60 * 1000;
 const videoSearchCache = new Map();
 
@@ -235,8 +240,10 @@ async function queryVkVideos({query,accessToken,signal}) {
 const RUTUBE_URL = 'https://rutube.ru/api';
 
 export function rutubeVideoEmbed(videoId) {
+  // Real RuTube ids are 32-char hex hashes, but accept any compact slug so a
+  // shorter/older id still gets an embed URL instead of being dropped.
   const id = String(videoId || '').trim();
-  return /^[a-z0-9]{20,}$/i.test(id) ? `https://rutube.ru/play/embed/${id}` : '';
+  return /^[a-z0-9_-]{6,}$/i.test(id) ? `https://rutube.ru/play/embed/${id}` : '';
 }
 
 async function queryRutubeVideos({query,signal}) {
@@ -260,6 +267,20 @@ async function queryRutubeVideos({query,signal}) {
     }).filter(Boolean),
     hasNext: Boolean(json.has_next),
   };
+}
+
+/**
+ * Searches RuTube for episodes of a title so they can play in an in-app iframe.
+ * Used as the playback fallback when AniLibria has no HLS source: RuTube
+ * embeds are legal, work from Russia, and render inside the app.
+ */
+export async function findRutubeEpisodes(title, { signal } = {}) {
+  const query = String(title || '').trim();
+  if (!query) return [];
+  try {
+    const result = await withDeadline(queryRutubeVideos({ query: `${query} серия`, signal }), SOURCE_DEADLINE_MS, 'RuTube не ответил вовремя');
+    return (result.items || []).slice(0, 12);
+  } catch { return []; }
 }
 
 export async function searchCatalog({query='',filter='Все',adult=false,page=1,signal,videoCredentials={},sourceFilter='Все источники',videoQuery='',refreshVkAccessToken=null}) {
@@ -315,10 +336,18 @@ export async function searchCatalog({query='',filter='Все',adult=false,page=1
   }
   if(sourceFilter==='Яндекс Видео')skipped.push({name:'Яндекс Видео',status:'skipped',message:'В приложении не подключён официальный API карточек Яндекс Видео.'});
 
-  const settled=await Promise.all(requests.map(async request=>({name:request.name,result:await Promise.allSettled([request.run]).then(x=>x[0])})));
+  // A blocked mobile network can leave a fetch pending forever; with a hard
+  // deadline every source settles, so the catalogue always renders.
+  const settled=await Promise.all(requests.map(async request=>({
+    name:request.name,
+    result:await Promise.allSettled([withDeadline(request.run,SOURCE_DEADLINE_MS,`${request.name} не ответил за ${Math.round(SOURCE_DEADLINE_MS/1000)} с`)]).then(x=>x[0]),
+  })));
   const successes=settled.filter(x=>x.result.status==='fulfilled');
   const failed=settled.filter(x=>x.result.status==='rejected');
-  if(requests.length&&!successes.length&&requests.some(request=>['AniList','MyAnimeList / Jikan','Kitsu'].includes(request.name)))throw failed[0]?.result.reason||new Error('Подключённые каталоги недоступны.');
+  // The bundled shelf can always fill an anime grid, so an unreachable
+  // metadata API must not turn the whole screen into an error.
+  const shelfEligible=!videoOnlyFilter&&!['Манга','Ранобэ','18+'].includes(filter);
+  if(!shelfEligible&&requests.length&&!successes.length&&requests.some(request=>['AniList','MyAnimeList / Jikan','Kitsu'].includes(request.name)))throw failed[0]?.result.reason||new Error('Подключённые каталоги недоступны.');
   const sourceResults=successes.map(x=>x.result.value);
   const items=[];
   const byMalId=new Map();
@@ -349,6 +378,7 @@ export async function searchCatalog({query='',filter='Все',adult=false,page=1
       if(!match.streamingEpisodes?.length)match.streamingEpisodes=item.streamingEpisodes||[];
       if(!match.nextEpisode&&item.nextEpisode)match.nextEpisode=item.nextEpisode;
       if(!match.totalEpisodes&&item.totalEpisodes)match.totalEpisodes=item.totalEpisodes;
+      if(match.shelf&&!match.cover&&item.cover)match.cover=item.cover;
       if(item.source==='AniLibria'){
         match.anilibriaId||=item.anilibriaId;
         match.episodeList||=item.episodeList;
@@ -367,11 +397,29 @@ export async function searchCatalog({query='',filter='Все',adult=false,page=1
     byTitle.set(`${item.mediaType}:${item.titleKey}`,item);
   }
   items.sort((a,b)=>b.popularity-a.popularity);
+  // Last line of defence: if the metadata catalogues are unreachable (typical
+  // for RU mobile networks) the catalogue shows the bundled shelf instead of
+  // an empty screen. The shelf is clearly labelled and still opens the
+  // in-app player search.
+  // Fill the grid even when the live sources answered with only one or two
+  // titles: a nearly empty catalogue is indistinguishable from a broken app.
+  const shelfUsed=shelfEligible&&items.filter(item=>!item.shelf).length<SHELF_MIN_ITEMS;
+  if(shelfUsed){
+    // Skip a shelf card when the same title already arrived from a live source
+    // (live AniLibria entries carry no malId, so titles must be compared too).
+    const known=new Set(items.flatMap(item=>[item.id,item.malId].filter(Boolean)));
+    const knownTitles=new Set(items.map(item=>normalizeTitle(item.russianTitle||item.title)));
+    for(const item of offlineShelf()){
+      if(known.has(item.id)||known.has(item.malId))continue;
+      if(knownTitles.has(normalizeTitle(item.russianTitle||item.title)))continue;
+      items.push(item);
+    }
+  }
   const health=[...settled.map(x=>({name:x.name,status:x.result.status==='fulfilled'?'ok':'error',message:x.result.status==='rejected'?String(x.result.reason?.message||x.result.reason):''})),...skipped];
   if(filter==='18+')health.push({name:'MyAnimeList / Jikan',status:'skipped',message:'18+ запрашивается только из AniList после подтверждения возраста.'},{name:'Kitsu',status:'skipped',message:'Публичный API Kitsu не отдаёт NSFW без авторизации.'});
   return {
     items,hasNext:sourceResults.some(result=>result.hasNext),
-    sources:successes.map(x=>x.name),health,
+    sources:successes.map(x=>x.name),health,shelfUsed,
     warning:failed.length?`${failed.map(x=>`${x.name}: ${String(x.result.reason?.message||x.result.reason||'ошибка').slice(0,220)}`).join(' · ')}. Показаны результаты ответивших источников.`:'',
   };
 }
