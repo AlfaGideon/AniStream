@@ -258,7 +258,10 @@ fn strip_markup(text: &str) -> TinyText {
     for byte in text.as_bytes() {
         match *byte {
             b'<' => inside_tag = true,
-            b'>' => inside_tag = false,
+            b'>' => {
+                inside_tag = false;
+                pending_space = written > 0;
+            }
             b'\n' | b'\r' | b'\t' | b' ' if !inside_tag => pending_space = written > 0,
             other if !inside_tag => {
                 if pending_space && written < buffer.len() {
