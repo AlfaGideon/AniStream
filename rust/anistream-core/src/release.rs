@@ -98,7 +98,7 @@ impl Catalog {
         } else if poster_raw.is_empty() {
             0
         } else {
-            self.pool.intern(&format_abs(poster_raw))
+            self.pool.intern(format_abs(poster_raw).as_str())
         };
 
         let episodes_start = self.episodes.len();
@@ -249,7 +249,7 @@ impl TinyStr {
     }
 }
 
-fn format_num(value: u64) -> TinyStr {
+pub fn format_num(value: u64) -> TinyStr {
     let mut buffer = [0u8; 24];
     let mut written = 0usize;
     let mut number = value;

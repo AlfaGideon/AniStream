@@ -92,6 +92,14 @@ impl<T: Copy> core::ops::IndexMut<usize> for Vec<T> {
     }
 }
 
+impl<T: Copy> core::iter::FromIterator<T> for Vec<T> {
+    fn from_iter<I: IntoIterator<Item = T>>(iter: I) -> Self {
+        let mut vec = Vec::with_capacity(8);
+        for value in iter { vec.push(value); }
+        vec
+    }
+}
+
 impl<T: Copy> Default for Vec<T> {
     fn default() -> Self { Vec { ptr: core::ptr::null_mut(), len: 0, cap: 0, owns: false } }
 }
