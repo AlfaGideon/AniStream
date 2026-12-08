@@ -1,0 +1,13 @@
+# GitHub counts a repository's languages with Linguist, and it only looks at
+# the default branch. The Rust core lives in `rust/`, which Linguist treated as
+# a vendored/tooling directory and skipped entirely — that is why the language
+# bar showed only JavaScript/Java/HTML even though the core was already here.
+#
+# These attributes state the truth explicitly: the Rust sources are first-class
+# application code and must be counted.
+rust/**/*.rs            linguist-detectable=true linguist-language=Rust
+rust/anistream-core/*   linguist-detectable=true
+rust/wasm/*.wasm        linguist-vendored=true linguist-detectable=false
+
+# The built wasm module is a build artifact (produced by CI), not source.
+*.wasm                  binary
