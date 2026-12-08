@@ -189,3 +189,142 @@
 .pi-foot{padding:6px 10px;text-align:right}
 .pi-foot .text-link{font-size:9px}
 @media(max-width:760px){.pi-window{right:10px;left:10px;bottom:12px;width:auto}.reader-scroll{max-height:68vh}.chapter-grid{grid-template-columns:repeat(auto-fill,minmax(72px,1fr))}}
+
+/* ============================================================================
+   One UI (Samsung) design layer
+   ----------------------------------------------------------------------------
+   Tokens and component shapes follow SamsungInternet/OneUI-Web (oui-css):
+     • palette: --p-white/--black/--blue/--red/--d-grey/--m-grey
+     • radii:   26px for cards & sheets, 24px (pill) for buttons
+     • buttons are 48px tall with 0 24px padding, weight 500
+     • surfaces are either a solid panel or a "frosted" translucent layer
+   AniStream keeps its white/blue/red/black identity inside those shapes.
+   ========================================================================== */
+:root{
+  --oui-black:#080808;
+  --oui-surface:#1c1c1e;
+  --oui-surface-alt:#252525;
+  --oui-grey:#979797;
+  --oui-light-grey:#cccccc;
+  --oui-blue:#2692ff;
+  --oui-blue-deep:#0b62c4;
+  --oui-red:#f01346;
+  --oui-radius-card:26px;
+  --oui-radius-sheet:24px;
+  --oui-radius-pill:24px;
+  --oui-frosted:rgba(8,8,8,.78);
+  --oui-ease:cubic-bezier(.2,.8,.2,1);
+  /* Remap the app palette onto the One UI one. */
+  --bg:var(--oui-black);
+  --panel:var(--oui-surface);
+  --panel2:var(--oui-surface-alt);
+  --line:rgba(255,255,255,.08);
+  --muted:var(--oui-grey);
+  --soft:var(--oui-light-grey);
+  --accent:var(--oui-blue);
+  --accent2:#5aabff;
+  --red:var(--oui-blue);
+  --red2:#5aabff;
+  --danger:var(--oui-red);
+  --purple:var(--oui-blue-deep);
+}
+[data-theme="light"]{
+  --oui-black:#fafafa;
+  --oui-surface:#ffffff;
+  --oui-surface-alt:#f2f2f2;
+  --oui-grey:#737373;
+  --oui-light-grey:#3d3d3d;
+  --oui-blue:#0865c3;
+  --oui-blue-deep:#0b4f9c;
+  --oui-red:#e0123f;
+  --oui-frosted:rgba(250,250,250,.85);
+  --bg:#fafafa;--panel:#ffffff;--panel2:#f2f2f2;
+  --line:rgba(0,0,0,.09);--muted:#737373;--soft:#3d3d3d;
+  --accent:var(--oui-blue);--accent2:#2b83d8;--red:var(--oui-blue);--red2:#2b83d8;--danger:var(--oui-red);
+  color:#0b0b0b;background:var(--bg);
+}
+
+/* ---- Shell: rounded sheet look, One UI spacing rhythm ---- */
+.sidebar{width:248px;background:var(--panel);border-right:1px solid var(--line);padding:22px 16px 16px}
+.main-area{margin-left:248px}
+.topbar{height:64px;background:var(--oui-frosted);backdrop-filter:blur(18px) saturate(140%);border-bottom:1px solid var(--line);padding:0 28px}
+.page-content{padding:22px 28px 28px}
+.brand{padding:0 10px 30px;font-weight:700}
+
+/* ---- Navigation: One UI rounded rows, active = filled pill ---- */
+.nav-item{border-radius:var(--oui-radius-pill);padding:12px 16px;font-size:13px;gap:14px;box-shadow:none!important;background:none}
+.nav-item:hover{background:rgba(255,255,255,.06)}
+.nav-item.active{background:rgba(38,146,255,.16);color:#ffffff;box-shadow:none!important}
+.nav-item.active svg{color:var(--oui-blue)}
+.nav-item.active::after{content:'';width:6px;height:6px;border-radius:50%;background:var(--oui-blue);margin-left:auto}
+.nav-count{background:rgba(240,19,70,.16);color:#ff7d9b;border-radius:12px;padding:1px 7px;font-size:10px}
+
+/* ---- Buttons: One UI geometry (48px / pill), compact when needed ---- */
+.primary-btn,.secondary-btn{height:44px;padding:0 22px;border-radius:var(--oui-radius-pill);font-size:12px;font-weight:500;letter-spacing:.1px;box-shadow:none;transition:background .25s var(--oui-ease),transform .15s var(--oui-ease),border-color .25s}
+.primary-btn{background:var(--oui-blue);color:#ffffff}
+.primary-btn:hover{background:var(--oui-blue-deep);transform:none}
+.primary-btn:active,.secondary-btn:active{transform:scale(.97)}
+.secondary-btn{background:var(--oui-surface-alt);border:1px solid transparent;color:#ffffff}
+.secondary-btn:hover{background:#333333;border-color:rgba(255,255,255,.14)}
+.secondary-btn.small,.primary-btn.small{height:36px;padding:0 16px;font-size:11px}
+.round-btn{width:44px;height:44px;border-radius:50%;background:var(--oui-surface-alt);border:0}
+.round-btn:hover{background:#333333}
+.text-link{color:var(--oui-blue);font-size:11px}
+.chip,.source-tab{border-radius:var(--oui-radius-pill);padding:9px 16px;font-size:11px;border:1px solid transparent;background:var(--oui-surface-alt);color:#e6e6e6}
+.chip.selected,.source-tab.selected{background:var(--oui-blue);color:#ffffff;border-color:transparent}
+.search-box{height:44px;border-radius:var(--oui-radius-pill);background:var(--oui-surface-alt);border:1px solid transparent;padding:0 16px}
+.search-box:focus-within{border-color:var(--oui-blue);box-shadow:0 0 0 3px rgba(38,146,255,.16)}
+.search-box input{font-size:12px}
+.icon-btn{width:40px;height:40px;border-radius:50%}
+.icon-btn:hover{background:rgba(255,255,255,.07)}
+.avatar,.top-avatar{border-radius:50%;background:var(--oui-blue);color:#ffffff}
+
+/* ---- Cards & sheets: the 26px One UI radius ---- */
+.hero{border-radius:var(--oui-radius-card);height:360px;background:var(--panel)}
+.hero h1{font-size:34px;letter-spacing:-1.2px;font-weight:700}
+.hero h1 em{color:var(--oui-blue)}
+.hero .primary-btn{height:48px;padding:0 26px}
+.poster-card,.section-card,.card-row>*{border-radius:var(--oui-radius-card)}
+.poster-card{background:var(--panel);overflow:hidden;transition:transform .25s var(--oui-ease)}
+.poster-card:hover{transform:translateY(-2px)}
+.poster-card .poster-art,.poster-art{border-radius:var(--oui-radius-card)}
+.modal{border-radius:var(--oui-radius-sheet);background:var(--oui-surface)}
+.modal-backdrop{background:rgba(0,0,0,.62);backdrop-filter:blur(10px)}
+.detail-backdrop,.player-backdrop{border-radius:var(--oui-radius-sheet) var(--oui-radius-sheet) 0 0}
+.close-btn{width:40px;height:40px;border-radius:50%;background:rgba(255,255,255,.1)}
+.eyebrow,.modal-overline{letter-spacing:1.2px;color:var(--oui-blue);font-weight:600}
+.eyebrow-line{background:var(--oui-red)}
+.live-dot{background:var(--oui-red);box-shadow:0 0 10px rgba(240,19,70,.7)}
+.rating-pill{background:rgba(38,146,255,.16);color:#9ecbff;border-radius:12px;padding:4px 10px}
+.settings-tabs,.settings-body,.chapter-list,.local-reader,.watch-block,.vk-auto-search,.filter-modal-note{border-radius:var(--oui-radius-sheet);background:var(--panel);border-color:var(--line)}
+.episode-chip,.chapter-chip{border-radius:18px;background:var(--oui-surface-alt);border:1px solid transparent;padding:10px 14px}
+.episode-chip.selected,.chapter-chip.selected{background:rgba(38,146,255,.18);border-color:var(--oui-blue);color:#ffffff}
+.setting-row{border-radius:18px;padding:14px 16px;background:var(--oui-surface-alt);margin-bottom:8px;border:1px solid transparent}
+.setting-row small{color:var(--oui-grey)}
+select,input[type="text"],input[type="url"],input[type="password"],input[type="number"]{border-radius:16px;background:var(--oui-surface-alt);border:1px solid transparent;color:inherit;padding:11px 14px}
+select:focus,input:focus{border-color:var(--oui-blue);outline:none}
+
+/* ---- Reader: full-bleed pages on a black canvas (no chrome between pages) ---- */
+.manga-reader,.reader-strip-mode{background:var(--oui-black);border-radius:var(--oui-radius-sheet);overflow:hidden}
+.reader-toolbar,.reader-controls{background:var(--oui-frosted);backdrop-filter:blur(14px);padding:10px 14px;border:0}
+.reader-scroll{background:var(--oui-black)}
+.reader-img{border-radius:0;background:#000000}
+.reader-progress-bar span{background:linear-gradient(90deg,var(--oui-blue),var(--oui-red))}
+.reader-heading{font-size:12px;color:#ffffff}
+
+/* ---- Bottom navigation on phones: One UI tab bar ---- */
+.mobile-nav{background:var(--oui-frosted);backdrop-filter:blur(20px);border-top:1px solid var(--line);display:flex;justify-content:space-around;padding:8px 4px calc(8px + env(safe-area-inset-bottom))}
+.mobile-nav button{border-radius:20px;padding:8px 14px;gap:4px;font-size:10px;color:var(--oui-grey);background:none;border:0;display:grid;justify-items:center}
+.mobile-nav button.active{color:var(--oui-blue);background:rgba(38,146,255,.14)}
+
+@media(max-width:760px){
+  .sidebar{display:none}
+  .main-area{margin-left:0}
+  .topbar{height:56px;padding:0 16px}
+  .page-content{padding:16px 16px 92px}
+  .hero{border-radius:var(--oui-radius-sheet);height:300px}
+  .hero h1{font-size:26px}
+  .primary-btn,.secondary-btn{height:46px;padding:0 20px}
+  .modal{border-radius:var(--oui-radius-sheet) var(--oui-radius-sheet) 0 0}
+  .reader-scroll{max-height:72vh}
+}
