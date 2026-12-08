@@ -76,14 +76,17 @@ pub extern "C" fn normalize_title(ptr: *const u8, len: usize) -> i32 {
                 break;
             }
             let trail = input[i + 1];
+            // UTF-8 trail bytes are 0x80..=0xBF, so crossing from А-Я to а-я
+            // moves some characters across the 0xD0/0xD1 lead-byte boundary:
+            //   А(0xD0 0x90)..П(0xD0 0x9F) -> а..п  = 0xD0 0xB0..0xBF
+            //   Р(0xD0 0xA0)..Я(0xD0 0xAF) -> р..я  = 0xD1 0x80..0x8F
             let mapped = match (byte, trail) {
                 // Ё (U+0401) and ё (U+0451) -> е (U+0435)
                 (0xD0, 0x81) | (0xD1, 0x91) => Some((0xD0u8, 0xB5u8)),
-                // А-Я (U+0410..U+042F) -> а-я (U+0430..U+044F)
-                (0xD0, t) if (0x90..=0xAF).contains(&t) => Some((0xD0u8, t + 0x20)),
+                (0xD0, t) if (0x90..=0x9F).contains(&t) => Some((0xD0u8, t + 0x20)),
+                (0xD0, t) if (0xA0..=0xAF).contains(&t) => Some((0xD1u8, t - 0x20)),
                 // already lowercase а-я
                 (0xD0, t) if (0xB0..=0xBF).contains(&t) => Some((0xD0u8, t)),
-                // р-я (U+0440..U+044F)
                 (0xD1, t) if (0x80..=0x8F).contains(&t) => Some((0xD1u8, t)),
                 _ => None,
             };
