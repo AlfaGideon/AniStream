@@ -97,3 +97,11 @@
 .watch-block.collapsible .watch-links{padding:12px 14px}
 .player-modal .episode-bar+.owned-player{margin-top:2px}
 @media(max-width:760px){.episode-chip{min-width:34px;height:32px;font-size:10px}}
+
+/* ---- Resume block in the detail modal ---- */
+.resume-block{margin:14px 0 4px;padding:12px 14px;border-radius:12px;border:1px solid #fa425b33;background:linear-gradient(100deg,#fa425b14,#ffffff05)}
+.resume-head{display:flex;align-items:center;justify-content:space-between;gap:10px;font-size:10px;color:#e8e9ee}
+.resume-head span{display:inline-flex;align-items:center;gap:6px}
+.resume-head small{color:#8f919c;font-size:8px}
+.resume-track{height:3px;margin-top:9px;border-radius:99px;background:#ffffff14;overflow:hidden}
+.resume-track span{display:block;height:100%;border-radius:99px;background:linear-gradient(90deg,#fa425b,#ff8a97)}
