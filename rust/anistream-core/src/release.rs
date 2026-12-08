@@ -174,7 +174,7 @@ impl Catalog {
         push_key(out, b"russianTitle");
         push_escaped(out, self.text(release.title));
         push_key(out, b"year");
-        push_escaped(out, &format_num(release.year as u64));
+        push_escaped(out, format_num(release.year as u64).as_str());
         push_key(out, b"yearNum");
         write_num(out, release.year as u64);
         push_key(out, b"poster");
@@ -300,7 +300,8 @@ fn push_escaped(out: &mut Vec<u8>, text: &str) {
 }
 
 fn push_bool(out: &mut Vec<u8>, value: bool) {
-    for byte in if value { b"true" } else { b"false" } { out.push(*byte); }
+    let text: &[u8] = if value { b"true" } else { b"false" };
+    for byte in text { out.push(*byte); }
 }
 
 fn write_num(out: &mut Vec<u8>, value: u64) {
