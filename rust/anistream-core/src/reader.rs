@@ -140,7 +140,9 @@ fn write_num(out: &mut Vec<u8>, value: u64) {
     }
 }
 
+/// Writes a JSON string: quotes included, control characters dropped.
 fn push_escaped(out: &mut Vec<u8>, text: &str) {
+    out.push(b'"');
     for byte in text.as_bytes() {
         match *byte {
             b'"' => {
@@ -155,7 +157,9 @@ fn push_escaped(out: &mut Vec<u8>, text: &str) {
             other => out.push(other),
         }
     }
+    out.push(b'"');
 }
+
 
 #[cfg(test)]
 mod tests {
@@ -185,7 +189,6 @@ mod tests {
     #[test]
     fn builds_absolute_page_urls_and_mirrors() {
         let json = render(PAYLOAD, false);
-        std::println!("READER_OUT<<{}>>", json);
         assert!(json.contains("\"count\":3"));
         assert!(json.contains("\"url\":\"https://cmdxd98sb0x3yprd.mangadex.network/data/17be9c0b/1-a.png\""));
         assert!(json.contains("\"url\":\"https://cmdxd98sb0x3yprd.mangadex.network/data/17be9c0b/3-c.png\""));

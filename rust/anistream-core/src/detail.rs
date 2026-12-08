@@ -304,19 +304,26 @@ fn push_bool(out: &mut Vec<u8>, value: bool) {
     push_str(out, if value { b"true" } else { b"false" });
 }
 
+/// Writes a JSON string: quotes included, control characters dropped.
 fn push_escaped(out: &mut Vec<u8>, text: &str) {
+    out.push(b'"');
     for byte in text.as_bytes() {
         match *byte {
-            b'"' => push_str(out, b"\\\""),
-            b'\\' => push_str(out, b"\\\\"),
-            b'\n' => push_str(out, b"\\n"),
-            b'\r' => push_str(out, b"\\r"),
-            b'\t' => push_str(out, b"\\t"),
+            b'"' => {
+                out.push(b'\\');
+                out.push(b'"');
+            }
+            b'\\' => {
+                out.push(b'\\');
+                out.push(b'\\');
+            }
             0..=0x1f => {}
             other => out.push(other),
         }
     }
+    out.push(b'"');
 }
+
 
 #[cfg(test)]
 mod tests {
@@ -354,7 +361,6 @@ mod tests {
     #[test]
     fn parses_a_real_release_into_a_full_card() {
         let json = dump(PAYLOAD);
-        std::println!("DETAIL_OUT<<{}>>", json);
         assert!(json.starts_with('{'));
         assert!(json.contains("\"anilibriaId\":9542"));
         assert!(json.contains("\"russianTitle\":\"Провожающая в последний путь Фрирен\""));
