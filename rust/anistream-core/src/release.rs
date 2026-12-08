@@ -207,7 +207,6 @@ impl Catalog {
                 if index > 0 { out.push(b','); }
                 let _ = &mut buffer;
                 out.push(b'{');
-                sep(out);
                 push_key(out, b"number");
                 write_num(out, episode.number as u64);
                 sep(out);
