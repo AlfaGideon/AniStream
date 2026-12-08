@@ -163,30 +163,43 @@ impl Catalog {
         out.push(b'{');
         push_key(out, b"id");
         write_num(out, release.id);
+        sep(out);
         push_key(out, b"anilibriaId");
         write_num(out, release.id);
+        sep(out);
         push_key(out, b"source");
         push_str(out, b"AniLibria");
+        sep(out);
         push_key(out, b"title");
         push_escaped(out, self.text(release.title));
+        sep(out);
         push_key(out, b"alt");
         push_escaped(out, self.text(release.alt));
+        sep(out);
         push_key(out, b"russianTitle");
         push_escaped(out, self.text(release.title));
+        sep(out);
         push_key(out, b"year");
         push_escaped(out, format_num(release.year as u64).as_str());
+        sep(out);
         push_key(out, b"yearNum");
         write_num(out, release.year as u64);
+        sep(out);
         push_key(out, b"poster");
         push_escaped(out, self.text(release.poster));
+        sep(out);
         push_key(out, b"isAdult");
         push_bool(out, release.is_adult);
+        sep(out);
         push_key(out, b"isTV");
         push_bool(out, release.is_tv);
+        sep(out);
         push_key(out, b"totalEpisodes");
         write_num(out, release.episode_count as u64);
+        sep(out);
         push_key(out, b"playable");
         push_bool(out, self.playable(release));
+        sep(out);
         push_key(out, b"episodes");
         out.push(b'[');
         for index in 0..release.episodes_len {
@@ -194,16 +207,22 @@ impl Catalog {
                 if index > 0 { out.push(b','); }
                 let _ = &mut buffer;
                 out.push(b'{');
+                sep(out);
                 push_key(out, b"number");
                 write_num(out, episode.number as u64);
+                sep(out);
                 push_key(out, b"title");
                 push_escaped(out, self.text(episode.name));
+                sep(out);
                 push_key(out, b"hls");
                 push_escaped(out, self.best_hls(episode));
+                sep(out);
                 push_key(out, b"q1080");
                 push_escaped(out, self.text(episode.hls_1080));
+                sep(out);
                 push_key(out, b"q720");
                 push_escaped(out, self.text(episode.hls_720));
+                sep(out);
                 push_key(out, b"q480");
                 push_escaped(out, self.text(episode.hls_480));
                 out.push(b'}');
@@ -278,11 +297,17 @@ impl TinyStr {
     }
 }
 
+/// Appends `,"key":` (the caller tracks the field count; value writers follow).
 fn push_key(out: &mut Vec<u8>, key: &[u8]) {
     out.push(b'"');
     for byte in key { out.push(*byte); }
     out.push(b'"');
     out.push(b':');
+}
+
+/// Same as `push_key` but prefixed with a separator, so writers stay explicit.
+fn sep(out: &mut Vec<u8>) {
+    out.push(b',');
 }
 
 fn push_str(out: &mut Vec<u8>, text: &[u8]) {
@@ -330,9 +355,18 @@ mod tests {
         std::string::String::from_utf8(out.as_slice().to_vec()).unwrap()
     }
 
+    /// Re-parses the produced JSON with the crate's own parser, which fails on
+    /// any missing comma/quote. Keeps the writers honest.
+    fn assert_valid_json(output: &str) {
+        let leaked: &'static str = Box::leak(output.to_string().into_boxed_str());
+        let json = crate::json::Json::parse(leaked).expect("output must be valid JSON");
+        assert_eq!(json.kind(1), crate::json::Kind::Array);
+    }
+
     #[test]
     fn parses_release_cards_with_episodes() {
         let output = cards(PAYLOAD);
+        assert_valid_json(&output);
         assert!(output.starts_with('['));
         assert!(output.ends_with(']'));
         assert!(output.contains("\"anilibriaId\":9542"));
@@ -353,6 +387,7 @@ mod tests {
     fn parses_wrapped_catalog_payload() {
         let wrapped: &'static str = r#"{"data":[{"id":1,"name":{"main":"Тест"},"episodes":[]}],"meta":{"pagination":{"total_page":2}}}"#;
         let output = cards(wrapped);
+        assert_valid_json(&output);
         assert!(output.contains("\"anilibriaId\":1"));
         assert!(output.contains("Тест"));
     }
