@@ -1,0 +1,79 @@
+name: Publish TMDB API to GitHub Pages
+
+# GitHub Pages is the project's only hosting, so it also acts as the TMDB
+# "server": CI talks to api.themoviedb.org (which has no CORS for browsers),
+# snapshots the data and publishes plain JSON files that the app reads
+# without any key. Runs on a schedule and on every push that touches the
+# generator.
+
+on:
+  push:
+    branches:
+      - arena/fea58b73-anistream
+      - main
+    paths:
+      - 'scripts/build-tmdb-api.mjs'
+      - '.github/workflows/pages-tmdb.yml'
+  schedule:
+    - cron: '17 */6 * * *'
+  workflow_dispatch:
+    inputs:
+      limit:
+        description: 'How many titles to snapshot'
+        required: false
+        default: '120'
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages-tmdb
+  cancel-in-progress: true
+
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - name: Check out project
+        uses: actions/checkout@v7
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: '20'
+
+      - name: Build TMDB snapshot
+        env:
+          TMDB_BEARER_TOKEN: ${{ secrets.TMDB_BEARER_TOKEN }}
+          TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
+          TMDB_REGIONS: ${{ vars.TMDB_REGIONS || 'RU,US,GB,DE,FR,JP,UA,KZ,BY' }}
+          TMDB_LIMIT: ${{ github.event.inputs.limit || '120' }}
+        run: |
+          if [ -z "$TMDB_BEARER_TOKEN$TMDB_API_KEY" ]; then
+            echo "::warning::TMDB_BEARER_TOKEN is not set. Publishing an empty snapshot and a clear notice file."
+          fi
+          mkdir -p pages
+          node scripts/build-tmdb-api.mjs --limit="${TMDB_LIMIT}"
+          if [ ! -f pages/tmdb/index.json ]; then
+            mkdir -p pages/tmdb
+            printf '{"available":false,"reason":"TMDB key is not configured on this repository"}' > pages/tmdb/index.json
+          fi
+          cp -r releases pages/releases 2>/dev/null || true
+          ls -R pages | head -40
+
+      - name: Configure Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: pages
+
+      - name: Deploy to GitHub Pages
+        id: deploy
+        uses: actions/deploy-pages@v4
