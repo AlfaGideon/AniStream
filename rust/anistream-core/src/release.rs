@@ -234,7 +234,8 @@ impl Catalog {
         write_num(out, release.id);
         sep(out);
         push_key(out, b"source");
-        push_str(out, b"AniLibria");
+        // must be a JSON string, not a bare token
+        push_escaped(out, "AniLibria");
         sep(out);
         push_key(out, b"title");
         push_escaped(out, self.text(release.title));
