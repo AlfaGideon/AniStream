@@ -26,7 +26,7 @@ test('combines catalogue results and keeps the AniList entry for a shared MAL id
   assert.equal(result.items[0].source, 'AniList');
   assert.deepEqual(result.items[0].sources, ['AniList', 'MyAnimeList · Jikan']);
   assert.equal(result.hasNext, true);
-  assert.deepEqual(result.sources, ['AniList', 'MyAnimeList / Jikan', 'Kitsu']);
+  assert.deepEqual(result.sources, ['AniList', 'MyAnimeList / Jikan', 'Kitsu', 'AniLibria']);
   assert.equal(result.health.filter(source => ['AniList','MyAnimeList / Jikan','Kitsu'].includes(source.name)).every(source => source.status === 'ok'), true);
   assert.equal(result.health.find(source => source.name === 'YouTube').status, 'skipped');
   assert.equal(result.health.find(source => source.name === 'VK Видео').status, 'skipped');
@@ -80,7 +80,55 @@ test('returns a useful error if every metadata source is unavailable', async t =
   const originalFetch = globalThis.fetch;
   t.after(() => { globalThis.fetch = originalFetch; });
   globalThis.fetch = async () => { throw new Error('offline'); };
-  await assert.rejects(searchCatalog({ filter: 'Аниме', page: 1 }), /offline/);
+  // AniList, Jikan, Kitsu and AniLibria all fail -> the call must reject
+  await assert.rejects(searchCatalog({ filter: 'Аниме', page: 1 }), /offline|Failed to fetch|AniLibria/);
+});
+
+test('keeps the catalogue alive when AniList is blocked but AniLibria answers', async t => {
+  const { clearAnilibriaCache } = await import('./anilibria.js');
+  clearAnilibriaCache();
+  const originalFetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = originalFetch; });
+  globalThis.fetch = async url => {
+    const href = String(url);
+    if (href.includes('anilibria')) return response({ list: [{
+      id: 9000, names: { ru: 'Фрирен', en: 'Frieren' }, year: 2023, type: { episodes: 28 },
+      posters: { original: { url: 'https://anilibria.tv/p.jpg' } }, genres: [], members: [],
+      description: 'desc', episodes: [{ id: 'e1', episode: 1, name: 'Серия 1', hls: { hd: '/v/720/a.m3u8' } }],
+      player: { host: 'cache.libria.fun' },
+    }] });
+    throw new Error('Failed to fetch');
+  };
+  const result = await searchCatalog({ filter: 'Аниме', page: 1 });
+  assert.equal(result.items.length, 1);
+  assert.equal(result.items[0].source, 'AniLibria');
+  assert.equal(result.items[0].playable, true);
+  assert.match(result.warning, /AniList/);
+});
+
+test('merges AniLibria playback data into an AniList card with the same MAL id', async t => {
+  const { clearAnilibriaCache } = await import('./anilibria.js');
+  clearAnilibriaCache();
+  const originalFetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = originalFetch; });
+  globalThis.fetch = async url => {
+    const href = String(url);
+    if (href.includes('graphql.anilist.co')) return response({ data: { Page: { pageInfo: { hasNextPage: false }, media: [anilistItem()] } } });
+    if (href.includes('anilibria')) return response({ list: [{
+      id: 9000, names: { ru: 'Русское название', en: 'Example title' }, year: 2024, type: { episodes: 12 },
+      posters: { original: { url: 'https://anilibria.tv/p.jpg' } }, genres: [], members: [], description: 'desc',
+      remote_ids: { myanimelist_id: 77 }, episodes: [{ id: 'e1', episode: 1, hls: { hd: '/v/720/a.m3u8' } }],
+      player: { host: 'cache.libria.fun' },
+    }] });
+    return response({ data: [], included: [], links: {}, pagination: { has_next_page: false } });
+  };
+  const result = await searchCatalog({ filter: 'Аниме', page: 1 });
+  const item = result.items.find(entry => entry.malId === 77);
+  assert.equal(item.source, 'AniList');
+  assert.equal(item.anilibriaId, 9000);
+  assert.equal(item.russianTitle, 'Русское название');
+  assert.equal(item.episodeList.length, 1);
+  assert.ok(item.sources.includes('AniLibria'));
 });
 
 test('uses Kitsu public catalog data when it has an entry not returned by the other APIs', async t => {

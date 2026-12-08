@@ -1,5 +1,6 @@
 import { Capacitor, CapacitorHttp } from '@capacitor/core';
 import { vkEmbed } from './media-links.js';
+import { fetchAnilibriaCatalog } from './anilibria.js';
 
 const ANILIST_URL = 'https://graphql.anilist.co';
 const JIKAN_URL = 'https://api.jikan.moe/v4';
@@ -274,6 +275,10 @@ export async function searchCatalog({query='',filter='Все',adult=false,page=1
   if(allowAniList)requests.push({name:'AniList',run:queryAniList({query,filter,adult:filter==='18+'&&adult,page,signal})});
   if(allowJikan)requests.push({name:'MyAnimeList / Jikan',run:queryJikan({query,filter,page,signal})});
   if(allowKitsu)requests.push({name:'Kitsu',run:queryKitsu({query,filter,page,signal})});
+  // AniLibria is the only source here that actually hosts video with Russian
+  // dubbing, and it stays reachable when AniList/Jikan/Kitsu do not.
+  const allowAnilibria=filter!=='18+'&&filter!=='Манга'&&filter!=='Ранобэ'&&(catalogSources||sourceFilter==='AniLibria');
+  if(allowAnilibria)requests.push({name:'AniLibria',run:fetchAnilibriaCatalog({search:query,page,signal})});
 
   const explicitVideoSource=['VK Видео','YouTube','RuTube'].includes(sourceFilter);
   const allowVideo=filter!=='18+'&&(allSources||explicitVideoSource);
@@ -318,13 +323,17 @@ export async function searchCatalog({query='',filter='Все',adult=false,page=1
   const items=[];
   const byMalId=new Map();
   const byTitle=new Map();
+  const otherMetadataAvailable=successes.some(entry=>['AniList','MyAnimeList / Jikan','Kitsu'].includes(entry.name));
   for(const item of sourceResults.flatMap(result=>result.items)){
     item.sources=[...new Set([...(item.sources||[]),item.source].filter(Boolean))];
     if(item.isAdult&&!adult&&filter!=='18+')continue;
     if(filter==='18+'&&!item.isAdult)continue;
     if(filter==='Ранобэ'&&item.type!=='Ранобэ')continue;
     if(filter==='Видео'&&item.mediaType!=='VIDEO')continue;
-    const match=item.mediaType==='VIDEO'?null:(item.malId&&byMalId.get(item.malId))||byTitle.get(`${item.mediaType}:${item.titleKey}`);
+    // AniLibria entries carry playback data, so they are merged into an
+    // existing card but never become the card itself (that would duplicate
+    // the same title across sources).
+    const match=item.mediaType==='VIDEO'?null:(item.malId&&byMalId.get(item.malId))||byTitle.get(`${item.mediaType}:${item.titleKey}`)||(item.anilibriaId?byTitle.get(`Аниме:${normalizeTitle(item.russianTitle||'')}`):null);
     if(match){
       match.sources=[...new Set([...(match.sources||[]),...(item.sources||[])])];
       match.streamingUrl ||= item.streamingUrl;
@@ -340,9 +349,19 @@ export async function searchCatalog({query='',filter='Все',adult=false,page=1
       if(!match.streamingEpisodes?.length)match.streamingEpisodes=item.streamingEpisodes||[];
       if(!match.nextEpisode&&item.nextEpisode)match.nextEpisode=item.nextEpisode;
       if(!match.totalEpisodes&&item.totalEpisodes)match.totalEpisodes=item.totalEpisodes;
+      if(item.source==='AniLibria'){
+        match.anilibriaId||=item.anilibriaId;
+        match.episodeList||=item.episodeList;
+        match.playable||=item.playable;
+        match.voice||=item.voice;
+        if(!match.russianTitle)match.russianTitle=item.russianTitle;
+      }
       if(item.malId)byMalId.set(item.malId,match);
       continue;
     }
+    // An AniLibria entry becomes its own card only when nothing else is known
+    // about the title (e.g. AniList is blocked); otherwise it just enriches.
+    if(item.anilibriaId&&otherMetadataAvailable)continue;
     items.push(item);
     if(item.malId)byMalId.set(item.malId,item);
     byTitle.set(`${item.mediaType}:${item.titleKey}`,item);
@@ -393,6 +412,7 @@ export const SOURCE_DETAILS=[
   {name:'AniList',group:'catalog',description:'Каталог аниме и манги, рейтинги, связи, официальные страницы (externalLinks) и прямые ссылки на серии официальных плееров (streamingEpisodes).',url:'https://anilist.co',api:ANILIST_URL},
   {name:'MyAnimeList / Jikan',group:'catalog',description:'Дополнительные карточки и поиск каталога MyAnimeList. Не предоставляет эпизоды.',url:'https://myanimelist.net',api:`${JIKAN_URL}/anime`},
   {name:'Kitsu',group:'catalog',description:'Каталог аниме и манги; иногда публикует официальные страницы сервисов просмотра.',url:'https://kitsu.io',api:`${KITSU_URL}/anime`},
+  {name:'AniLibria',group:'player',statusLabel:'Встроенный HLS',statusClass:'supported',description:'Русская озвучка и прямые HLS-ссылки на серии: видео воспроизводится внутри AniStream через hls.js, без перехода на сторонний сайт.',url:'https://anilibria.tv',api:'https://api.anilibria.tv/v3/title/updates'},
   {name:'Shikimori',group:'catalog',statusLabel:'Русские названия',statusClass:'supported',description:'Публичный API Shikimori даёт русские названия и лицензионные имена, поэтому поиск по RuTube/VK/YouTube идёт по правильному запросу.',url:'https://shikimori.one',api:'https://shikimori.one/api/animes'},
   {name:'YouTube',group:'player',statusLabel:'Нужен Data API key',statusClass:'limited',description:'При настроенном YouTube Data API key поиск видео по названию добавляется в каталог; ролики открываются в встроенном YouTube player.',url:'https://www.youtube.com'},
   {name:'VK Видео',group:'player',statusLabel:'VK ID OAuth',statusClass:'limited',description:'После авторизации через VK ID приложение запрашивает официальный video.search; доступ зависит от прав, разрешённых VK этому приложению.',url:'https://vk.com/video'},

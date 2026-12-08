@@ -6,6 +6,7 @@ import { buildWatchPlan, nextEpisodeLabel } from './watch-links.js';
 import { fetchRussianTitles } from './localization.js';
 import { readProgress, writeProgress, upsertProgress, removeProgress, resumeLabel, progressPercent } from './progress.js';
 import { fetchTmdbFeed, fetchTmdbTitle } from './tmdb.js';
+import { fetchAnilibriaTitle, findAnilibriaMatches } from './anilibria.js';
 import { connectVk, disconnectVk, getVkAccessToken, refreshVkAccessToken, initializeVkAuth, isVkConnected } from './vk-auth.js';
 import { App as CapacitorApp } from '@capacitor/app';
 
@@ -13,7 +14,7 @@ const state = {
   page: 'home', query: '', filter: 'Аниме', sourceFilter: 'Все источники', genreFilter: '', yearFilter: '', minRating: '0', adult: false, pendingFilter: null,
   items: [], saved: new Map(), modal: null, loading: true, searchPending: false,
   error: '', warning: '', hasNext: false, pageNum: 1, sources: [], sourceHealth: [], requestId: 0,
-  providerLinks: [], providerStatus: 'idle', providerError: '', providerEmbed: null, vkSearchOpen: false, vkConnected: false, vkAuthStatus: '', updateCheck: null, russianTitles: new Map(), progress: [], tmdb: { region: 'RU', items: [], available: false, loading: false, generatedAt: '' }, tmdbProviders: new Map(),
+  providerLinks: [], providerStatus: 'idle', player: { itemId: '', episodeIndex: 0, source: '', status: 'idle', error: '', title: '', qualities: [] }, providerError: '', providerEmbed: null, vkSearchOpen: false, vkConnected: false, vkAuthStatus: '', updateCheck: null, russianTitles: new Map(), progress: [], tmdb: { region: 'RU', items: [], available: false, loading: false, generatedAt: '' }, tmdbProviders: new Map(),
   reader: { itemId: '', pages: [], index: 0, loading: false, error: '' },
   settings: { autoplay: false, quality: 'Авто', theme: 'Тёмная', blur: true, notifications: true, youtubeApiKey: '', region: 'RU' },
 };
@@ -209,21 +210,32 @@ function renderModal() {
     const tmdbPending=!tmdb&&Boolean(t.tmdbId||t.malId||t.anilistId);
     const officialBlock=official.length?`<div class="watch-block"><div class="watch-block-head"><span class="modal-overline">ОФИЦИАЛЬНО ДОСТУПНО</span><small>${official.length} ${official.length===1?'источник':'источника'} · ${t.russianTitle?`RU · ${esc(t.russianTitle)}`:'официальные страницы'}</small></div><div class="watch-links">${official.map(link=>`<a class="watch-link" href="${esc(safeUrl(link.url))}" target="_blank" rel="noreferrer">${esc(link.name)}<small>${esc(link.origin)}${link.subs.length?` · ${link.subs.length} суб`:''}${link.dubs.length?` · ${link.dubs.length} дуб`:''}</small></a>`).join('')}</div></div>`:'';
     const nextEpisode=nextEpisodeLabel(t.nextEpisode);
-    return `<div class="modal-backdrop" data-dismiss><section class="modal detail-modal" role="dialog" aria-modal="true"><div class="detail-backdrop" ${backdrop?`style="--detail-image:url('${esc(backdrop)}')"`:''}><button class="close-btn" data-close>${icon('close')}</button></div><div class="detail-content"><div class="eyebrow">${esc(t.source)} <span class="eyebrow-line"></span> ${esc(t.year)}</div><h2>${esc(t.title)}</h2><div class="detail-meta"><span class="rating-pill">${icon('star',14)} ${esc(t.rating)}</span><span>${esc(t.type)}</span><i></i><span>${esc(countLabel(t))}</span><i></i><span>${esc((t.genres||[]).join(' · '))}</span></div><p>${esc(t.description)}</p>${nextEpisode?`<div class="next-episode">${icon('bell',14)} ${esc(nextEpisode)}</div>`:''}${officialBlock}${tmdbBlock}${tmdbPending?`<div class="tmdb-loading"><span class="loader"></span>Проверяем стриминг в регионе ${esc((state.settings.region||'RU').toUpperCase())}…</div>`:''}<div class="detail-actions"><button class="primary-btn" data-watch="${esc(t.id)}">${icon('play',17)} Где смотреть / читать</button><button class="secondary-btn" data-save="${esc(t.id)}">${icon(state.saved.has(t.id)?'check':'plus',17)} ${state.saved.has(t.id)?'В списке':'В мой список'}</button><button class="secondary-btn" data-trailer="${esc(t.id)}">${icon('play',15)} Трейлер</button></div><div class="relation-block"><div class="relation-heading"><div><span class="modal-overline">СВЯЗИ ИЗ ANILIST</span><h3>Другие форматы и части истории</h3></div><a class="relation-note" target="_blank" rel="noreferrer" href="${esc(safeUrl(t.url))}">Карточка источника ↗</a></div>${related.length?`<div class="relation-cards">${related.map(r=>`<a class="relation-card" href="${esc(safeUrl(r.url))}" target="_blank" rel="noreferrer">${r.image?`<img class="relation-cover" src="${esc(safeUrl(r.image))}" alt="" loading="lazy">`:`<span class="relation-icon manga-icon">${icon('book',19)}</span>`}<span><small>${esc(r.relation)} · ${esc(r.kind)}</small><b>${esc(r.title)}</b></span>${icon('chevron',16)}</a>`).join('')}</div>`:`<p class="relation-note">AniList пока не сообщает связанные издания для этой карточки.</p>`}</div><div class="relation-block"><div class="relation-heading"><div><span class="modal-overline">ИСТОЧНИКИ ВОСПРОИЗВЕДЕНИЯ</span><h3>Попробовать найти плеер внутри AniStream</h3></div></div><p class="relation-note">Нажми «Где смотреть / читать»: AniStream проверит официальные записи Kitsu и попробует встроить страницу провайдера, если он разрешает воспроизведение в iframe.</p></div><div class="detail-status"><span class="live-dot"></span>Метаданные: ${esc(t.source)} · контент открывается у правообладателя</div></div></section></div>`;
+    return `<div class="modal-backdrop" data-dismiss><section class="modal detail-modal" role="dialog" aria-modal="true"><div class="detail-backdrop" ${backdrop?`style="--detail-image:url('${esc(backdrop)}')"`:''}><button class="close-btn" data-close>${icon('close')}</button></div><div class="detail-content"><div class="eyebrow">${esc(t.source)} <span class="eyebrow-line"></span> ${esc(t.year)}</div><h2>${esc(t.title)}</h2><div class="detail-meta"><span class="rating-pill">${icon('star',14)} ${esc(t.rating)}</span><span>${esc(t.type)}</span><i></i><span>${esc(countLabel(t))}</span><i></i><span>${esc((t.genres||[]).join(' · '))}</span></div><p>${esc(t.description)}</p>${nextEpisode?`<div class="next-episode">${icon('bell',14)} ${esc(nextEpisode)}</div>`:''}${officialBlock}${tmdbBlock}${tmdbPending?`<div class="tmdb-loading"><span class="loader"></span>Проверяем стриминг в регионе ${esc((state.settings.region||'RU').toUpperCase())}…</div>`:''}<div class="detail-actions"><button class="primary-btn" data-watch="${esc(t.id)}">${icon('play',17)} ${t.playable||t.anilibriaId?'Смотреть в приложении':'Найти и смотреть'}</button><button class="secondary-btn" data-save="${esc(t.id)}">${icon(state.saved.has(t.id)?'check':'plus',17)} ${state.saved.has(t.id)?'В списке':'В мой список'}</button><button class="secondary-btn" data-trailer="${esc(t.id)}">${icon('play',15)} Трейлер</button></div><div class="relation-block"><div class="relation-heading"><div><span class="modal-overline">СВЯЗИ ИЗ ANILIST</span><h3>Другие форматы и части истории</h3></div><a class="relation-note" target="_blank" rel="noreferrer" href="${esc(safeUrl(t.url))}">Карточка источника ↗</a></div>${related.length?`<div class="relation-cards">${related.map(r=>`<a class="relation-card" href="${esc(safeUrl(r.url))}" target="_blank" rel="noreferrer">${r.image?`<img class="relation-cover" src="${esc(safeUrl(r.image))}" alt="" loading="lazy">`:`<span class="relation-icon manga-icon">${icon('book',19)}</span>`}<span><small>${esc(r.relation)} · ${esc(r.kind)}</small><b>${esc(r.title)}</b></span>${icon('chevron',16)}</a>`).join('')}</div>`:`<p class="relation-note">AniList пока не сообщает связанные издания для этой карточки.</p>`}</div><div class="relation-block"><div class="relation-heading"><div><span class="modal-overline">ИСТОЧНИКИ ВОСПРОИЗВЕДЕНИЯ</span><h3>Попробовать найти плеер внутри AniStream</h3></div></div><p class="relation-note">Нажми «Где смотреть / читать»: AniStream проверит официальные записи Kitsu и попробует встроить страницу провайдера, если он разрешает воспроизведение в iframe.</p></div><div class="detail-status"><span class="live-dot"></span>Метаданные: ${esc(t.source)} · контент открывается у правообладателя</div></div></section></div>`;
   }
   if (m.type==='watch') {
     const t=m.item;
-    const providers=state.providerLinks;
     const isVideoResult=t.mediaType==='VIDEO';
-    const plan=buildWatchPlan(t,{providerLinks:providers});
-    const searchTitle=t.russianTitle||t.title;
-    const tmdb=state.tmdbProviders.get(t.id);
-    const tmdbSectionMarkup=tmdb?.available&&tmdb.official.length?`<div class="watch-block tmdb-block"><div class="watch-block-head"><span class="modal-overline">СТРИМИНГ В РЕГИОНЕ ${esc(tmdb.region)}</span><small>TMDB / JustWatch</small></div><div class="watch-links">${tmdb.official.map(link=>`<a class="watch-link" href="${esc(safeUrl(link.url))}" target="_blank" rel="noreferrer">${esc(link.name)}<small>${esc(link.kind)}</small></a>`).join('')}</div></div>`:'';
-    const officialSection=plan.official.length?`<div class="watch-block"><div class="watch-block-head"><span class="modal-overline">ОФИЦИАЛЬНЫЕ СТРАНИЦЫ</span><small>субтитры и дубляж — по данным Kitsu/AniList</small></div><div class="watch-links">${plan.official.map((link,index)=>`<div class="watch-link-row"><button class="watch-link" type="button" data-provider-play="${index}">${esc(link.name)}<small>${esc([link.subs.length?`субтитры: ${link.subs.join(', ')}`:'',link.dubs.length?`дубляж: ${link.dubs.join(', ')}`:''].filter(Boolean).join(' · ')||link.origin)}</small></button><a class="watch-open" href="${esc(safeUrl(link.url))}" target="_blank" rel="noreferrer" aria-label="Открыть ${esc(link.name)} в браузере">↗</a></div>`).join('')}</div></div>`:'';
-    const episodeSection=plan.episodes.length?`<div class="watch-block"><div class="watch-block-head"><span class="modal-overline">СЕРИИ ОФИЦИАЛЬНОГО ПЛЕЕРА</span><small>${plan.episodes.length} ${plan.episodes.length===1?'эпизод':'эпизодов'} с прямыми ссылками</small></div><div class="episode-grid">${plan.episodes.map((episode,index)=>`<a class="episode-card" data-episode="${index+1}" href="${esc(safeUrl(episode.url))}" target="_blank" rel="noreferrer"><span class="episode-thumb">${episode.thumbnail?`<img src="${esc(safeUrl(episode.thumbnail))}" alt="" loading="lazy" referrerpolicy="no-referrer">`:icon('play',18)}<b>${index+1}</b></span><span class="episode-meta"><b>${esc(episode.title||`Серия ${index+1}`)}</b><small>${esc(episode.site||'плеер')}</small></span></a>`).join('')}</div></div>`:'';
-    const platformSection=plan.search.length?`<div class="watch-block"><div class="watch-block-head"><span class="modal-overline">${t.mediaType==='MANGA'?'НАЙТИ ГЛАВЫ':'НАЙТИ СЕРИИ'}</span><small>поиск по «${esc(searchTitle)}»</small></div><div class="watch-links">${plan.search.map(link=>`<a class="watch-link subtle" href="${esc(safeUrl(link.url))}" target="_blank" rel="noreferrer">${esc(link.name)} ↗</a>`).join('')}</div></div>`:'';
-    const providerState=state.providerStatus==='loading'?'<div class="provider-loading"><span class="loader"></span>Ищем официальные страницы просмотра в Kitsu…</div>':state.providerStatus==='error'?`<div class="provider-error">${esc(state.providerError)}</div>`:providers.length?`<div class="provider-links">${providers.map((link,index)=>`<button class="primary-btn" type="button" data-provider-play="${index}">${esc(link.name)} · открыть внутри AniStream<small>${esc([...link.subs.map(x=>`субтитры: ${x}`),...link.dubs.map(x=>`дубляж: ${x}`)].join(' · ')||'ссылка из каталога Kitsu')}</small></button>`).join('')}</div>`:'<p class="provider-empty">Каталог Kitsu не вернул официальных страниц просмотра для этого тайтла.</p>';
-    return `<div class="modal-backdrop" data-dismiss><section class="modal player-modal" role="dialog" aria-modal="true"><div class="player-top"><span class="player-brand">${icon('play',16)} AniStream <i>·</i> ${esc(t.title)}</span><button class="close-btn" data-close>${icon('close')}</button></div>${isVideoResult?'':`<div class="vk-auto-search"><div><span class="modal-overline">ПОИСК В VK ВИДЕО</span><p>Искать по названию тайтла — без копирования ссылок.</p></div><button class="secondary-btn small" type="button" data-vk-search>Найти «${esc(t.title)}» в VK внутри AniStream</button>${state.vkSearchOpen?`<div class="vk-search-frame-wrap"><iframe class="vk-search-frame" src="${esc(vkVideoSearchUrl(t.title))}" title="Результаты поиска VK Видео" allow="autoplay; encrypted-media; picture-in-picture; fullscreen" allowfullscreen referrerpolicy="strict-origin-when-cross-origin"></iframe><small>Выбери видео прямо в окне. Если VK не разрешает показывать страницу поиска во встроенном окне или требует вход, результаты могут не загрузиться.</small></div>`:''}</div>`}${tmdbSectionMarkup}${officialSection}${episodeSection}${platformSection}<div class="owned-player"><video id="owned-video" controls playsinline preload="metadata" poster="/hero-cinematic.jpg"></video><div id="media-embed" class="media-embed" ${t.videoEmbedUrl?'style="display:block"':''}>${t.videoEmbedUrl?`<iframe src="${esc(safeUrl(t.videoEmbedUrl))}" title="${esc(t.title)}" allow="autoplay; encrypted-media; picture-in-picture; fullscreen" allowfullscreen referrerpolicy="strict-origin-when-cross-origin"></iframe>`:''}</div><div class="owned-player-empty ${t.videoEmbedUrl?'is-hidden':''}"><span>${icon(t.mediaType==='ANIME'?'play':'book',28)}</span><b>Плеер AniStream</b><small>Используй автопоиск VK выше или открой распознанную страницу плеера в этом окне</small></div></div><form class="player-url-form" data-player-form ${isVideoResult?'style="display:none"':''}><label for="media-url">Ссылка на источник/плеер или прямой CDN URL</label><div class="player-url-row"><select id="media-source" aria-label="Источник"><option value="auto">Авто</option><option value="youtube">YouTube</option><option value="vk">VK Видео</option><option value="rutube">RuTube</option><option value="kodik">Kodik player</option><option value="amedia">Amediateka</option><option value="direct">CDN / MP4 / WebM / HLS</option></select><input id="media-url" type="text" inputmode="url" placeholder="VK / RuTube / Kodik / Amediateka или CDN URL" required><button class="primary-btn" type="submit">Открыть ${icon('play',15)}</button></div><div class="media-error" role="status"></div><small>Парсер: YouTube, VK, RuTube, страницы плееров Kodik/Amediateka и прямые CDN MP4/WebM/HLS. Страницы плееров открываются во встроенном iframe; провайдер может ограничить встраивание или потребовать вход.</small></form>${t.mediaType==='MANGA'?mangaReader(t):''}<div class="provider-panel compact-provider" ${isVideoResult?'style="display:none"':''}><span class="modal-overline">ССЫЛКИ ПЛАТФОРМ ИЗ KITSU</span><h2>${t.mediaType==='ANIME'?'Доступность просмотра':'Официальные ссылки и каталоги'}</h2><p>AniStream автоматически ищет официальные ссылки в Kitsu и пытается открыть страницу провайдера во встроенном плеере. Сам поток и доступ к нему контролирует провайдер.</p>${providerState}${state.providerEmbed?`<div class="provider-embed-wrap"><div class="provider-embed-title">${esc(state.providerEmbed.name)} · внутри AniStream</div><iframe class="provider-embed-frame" src="${esc(safeUrl(state.providerEmbed.url))}" title="${esc(state.providerEmbed.name)}" allow="autoplay; encrypted-media; picture-in-picture; fullscreen" allowfullscreen referrerpolicy="strict-origin-when-cross-origin"></iframe><small>Если сервис запрещает встраивание или требует внешнюю авторизацию, его видео не сможет запуститься здесь.</small></div>`:''}</div></section></div>`;
+    const plan=buildWatchPlan(t,{providerLinks:state.providerLinks});
+    const player=state.player;
+    const episodes=t.episodeList||[];
+    const currentEpisode=episodes[player.episodeIndex]||null;
+    const inApp=Boolean(episodes.length);
+    const title=t.russianTitle||t.title;
+
+    const controls = inApp?`<div class="episode-bar" role="listbox" aria-label="Серии">${episodes.map((episode,index)=>`<button class="episode-chip ${index===player.episodeIndex?'selected':''} ${episode.hls?'':'is-missing'}" data-episode-index="${index}" ${episode.hls?'':'disabled title="Для этой серии нет прямой ссылки"'}>${episode.number}${episode.quality?`<small>${esc(episode.quality)}</small>`:''}</button>`).join('')}</div>`:'';
+    const playerState = player.status==='loading'?'<div class="player-status"><span class="loader"></span>Загружаем серию…</div>':player.status==='error'?`<div class="provider-error">${esc(player.error)}</div>`:'';
+    const sourceLine = inApp?`<div class="player-source-line"><span class="live-dot"></span>Встроенный плеер · AniLibria${t.voice?.length?` · ${esc(t.voice.join(', '))}`:''}${currentEpisode?` · серия ${currentEpisode.number}`:''}</div>`:'';
+
+    const providerState=state.providerStatus==='loading'?'<div class="provider-loading"><span class="loader"></span>Ищем официальные страницы…</div>':state.providerStatus==='error'?`<div class="provider-error">${esc(state.providerError)}</div>`:'';
+    const officialSection=plan.official.length?`<details class="watch-block collapsible" ${inApp?'':'open'}><summary><span class="modal-overline">ОФИЦИАЛЬНЫЕ СТРАНИЦЫ</span><small>${plan.official.length}</small></summary><div class="watch-links">${plan.official.map((link,index)=>`<div class="watch-link-row"><button class="watch-link" type="button" data-provider-play="${index}">${esc(link.name)}<small>${esc([link.subs.length?`субтитры: ${link.subs.join(', ')}`:'',link.dubs.length?`дубляж: ${link.dubs.join(', ')}`:''].filter(Boolean).join(' · ')||link.origin)}</small></button><a class="watch-open" href="${esc(safeUrl(link.url))}" target="_blank" rel="noreferrer" aria-label="Открыть ${esc(link.name)} в браузере">↗</a></div>`).join('')}</div></details>`:'';
+    const platformSection=plan.search.length?`<details class="watch-block collapsible"><summary><span class="modal-overline">ДРУГИЕ ИСТОЧНИКИ</span><small>поиск по «${esc(title)}»</small></summary><div class="watch-links">${plan.search.map(link=>`<a class="watch-link subtle" href="${esc(safeUrl(link.url))}" target="_blank" rel="noreferrer">${esc(link.name)} ↗</a>`).join('')}</div></details>`:'';
+
+    return `<div class="modal-backdrop" data-dismiss><section class="modal player-modal" role="dialog" aria-modal="true"><div class="player-top"><span class="player-brand">${icon('play',16)} AniStream <i>·</i> ${esc(title)}</span><button class="close-btn" data-close>${icon('close')}</button></div>
+      ${isVideoResult?'':`${sourceLine}${controls}${playerState}`}
+      <div class="owned-player"><video id="owned-video" controls playsinline preload="metadata" poster="/hero-cinematic.jpg"></video><div id="media-embed" class="media-embed" ${t.videoEmbedUrl?'style="display:block"':''}>${t.videoEmbedUrl?`<iframe src="${esc(safeUrl(t.videoEmbedUrl))}" title="${esc(t.title)}" allow="autoplay; encrypted-media; picture-in-picture; fullscreen" allowfullscreen referrerpolicy="strict-origin-when-cross-origin"></iframe>`:''}</div>${inApp?'':`<div class="owned-player-empty ${t.videoEmbedUrl?'is-hidden':''}"><span>${icon('play',28)}</span><b>${isVideoResult?'Видео-карточка':'Плеер AniStream'}</b><small>${isVideoResult?'Открой карточку, чтобы воспроизвести видео внутри приложения':'Выбери серию выше, если она доступна, или открой источник'}</small></div>`}</div>
+      ${officialSection}${platformSection}
+      ${t.mediaType==='MANGA'?mangaReader(t):''}
+      </section></div>`;
   }
   if (m.type==='trailer') {
     const t=m.item, embed=trailerUrl(t), youtube='https://www.youtube.com/results?search_query='+encodeURIComponent(`${t.title} official trailer`);
@@ -246,8 +258,22 @@ loadTmdbFeed();
   }));
   document.querySelectorAll('[data-open]').forEach(el=>el.addEventListener('click',e=>{e.stopPropagation();const item=findItem(el.dataset.open);if(item){if(item.mediaType==='VIDEO'){state.modal={type:'watch',item};state.providerLinks=[];state.providerStatus='done';state.providerError='';state.providerEmbed=null;state.vkSearchOpen=false;saveProgressEntry(item.id);render();}else{state.modal={type:'title',item};state.providerLinks=[];render();loadProviderLinks(item);loadTmdbProviders(item);}}}));
   document.querySelectorAll('[data-save]').forEach(el=>el.addEventListener('click',e=>{e.stopPropagation();toggleSaved(el.dataset.save);}));
-  document.querySelectorAll('[data-watch]').forEach(el=>el.addEventListener('click',e=>{e.stopPropagation();const item=findItem(el.dataset.watch);if(item){const isVideo=item.mediaType==='VIDEO';state.modal={type:'watch',item};state.providerLinks=[];state.providerStatus=isVideo?'done':'loading';state.providerError='';state.providerEmbed=null;state.vkSearchOpen=false;saveProgressEntry(item.id);render();loadProviderLinks(item);loadTmdbProviders(item);}}));
+  document.querySelectorAll('[data-watch]').forEach(el=>el.addEventListener('click',e=>{e.stopPropagation();const item=findItem(el.dataset.watch);if(item){const isVideo=item.mediaType==='VIDEO';const previous=state.progress.find(entry=>entry.id===item.id);state.modal={type:'watch',item};state.providerLinks=[];state.providerStatus=isVideo?'done':'loading';state.providerError='';state.providerEmbed=null;state.vkSearchOpen=false;state.player={itemId:item.id,episodeIndex:0,source:'',status:'idle',error:'',title:'',qualities:[]};saveProgressEntry(item.id);render();loadProviderLinks(item);loadTmdbProviders(item);
+    if(!isVideo){
+      if(item.anilibriaId){const index=Math.max(0,(previous?.episode||1)-1);startAnilibriaPlayback(item,{episodeIndex:index});}
+      else resolveInAppSource(item,{episodeIndex:Math.max(0,(previous?.episode||1)-1)});
+    }}}));
   document.querySelectorAll('[data-provider-play]').forEach(el=>el.addEventListener('click',()=>{const link=state.providerLinks[Number(el.dataset.providerPlay)];if(link){state.providerEmbed=link;state.vkSearchOpen=false;render();}}));
+  document.querySelectorAll('[data-episode-index]').forEach(el=>el.addEventListener('click',()=>{
+    const item=state.modal?.item;
+    if(!item)return;
+    const index=Number(el.dataset.episodeIndex)||0;
+    state.player={...state.player,episodeIndex:index};
+    const episode=(item.episodeList||[])[index];
+    saveProgressEntry(item.id,{episode:episode?.number||index+1});
+    if(episode?.hls)playStream(episode.hls,{title:item.title});
+    else startAnilibriaPlayback(item,{anilibriaId:item.anilibriaId,episodeIndex:index});
+  }));
   document.querySelectorAll('[data-episode]').forEach(el=>el.addEventListener('click',()=>{
     const item=state.modal?.item;
     if(item)saveProgressEntry(item.id,{episode:Number(el.dataset.episode)||0});
@@ -300,8 +326,8 @@ loadTmdbFeed();
   });
   document.querySelectorAll('[data-adult]').forEach(el=>el.addEventListener('click',()=>{if(state.adult){state.adult=false;localStorage.setItem(STORE.adult,'false');if(state.filter==='18+')state.filter='Все';state.modal=null;loadCatalog(true);}else{state.pendingFilter='18+';state.modal={type:'age'};render();}}));
   document.querySelector('[data-confirm-age]')?.addEventListener('click',()=>{state.adult=true;localStorage.setItem(STORE.adult,'true');state.filter=state.pendingFilter||'18+';state.sourceFilter='Все источники';state.page='catalog';state.modal=null;loadCatalog(true);});
-  document.querySelectorAll('[data-close]').forEach(el=>el.addEventListener('click',()=>{state.modal=null;render();}));
-  document.querySelectorAll('[data-dismiss]').forEach(el=>el.addEventListener('click',e=>{if(e.target===el){state.modal=null;render();}}));
+  document.querySelectorAll('[data-close]').forEach(el=>el.addEventListener('click',()=>{state.modal=null;if(activeHls){activeHls.destroy();activeHls=null;}render();}));
+  document.querySelectorAll('[data-dismiss]').forEach(el=>el.addEventListener('click',e=>{if(e.target===el){state.modal=null;if(activeHls){activeHls.destroy();activeHls=null;}render();}}));
   document.querySelectorAll('[data-toggle]').forEach(el=>el.addEventListener('click',()=>{const key=el.dataset.toggle;state.settings[key]=!state.settings[key];saveSettings();render();}));
   document.querySelectorAll('[data-setting]').forEach(el=>el.addEventListener('change',()=>{state.settings[el.dataset.setting]=el.value;saveSettings();if(el.dataset.setting==='theme')document.documentElement.dataset.theme=el.value==='Светлая'?'light':'dark';if(el.dataset.setting==='region'){state.tmdbProviders.clear();state.modal=null;loadTmdbFeed();}render();}));
   document.querySelector('[data-reset]')?.addEventListener('click',()=>{state.settings={autoplay:false,quality:'Авто',theme:'Тёмная',blur:true,notifications:true,youtubeApiKey:''};state.adult=false;localStorage.setItem(STORE.adult,'false');saveSettings();state.filter='Все';state.sourceFilter='Все источники';state.genreFilter='';state.yearFilter='';state.minRating='0';loadCatalog(true);});
@@ -393,6 +419,109 @@ function bindPlayerProgress(item){
   video.addEventListener('ended',()=>saveProgressEntry(item.id,{lastPosition:Math.floor(video.duration)||0,duration:Math.floor(video.duration)||0}));
 }
 
+/** Fallback HLS engine for WebViews without native m3u8 support. */
+async function playStreamViaHls(url,{startAt=0}={}){
+  const video=document.querySelector('#owned-video');
+  if(!video)return;
+  if(activeHls){activeHls.destroy();activeHls=null;}
+  const fail=message=>{state.player={...state.player,status:'error',error:message};render();};
+  try{
+    const Hls=(await import('hls.js')).default;
+    if(!Hls.isSupported()){video.src=url;video.load();video.play().catch(()=>{});state.player={...state.player,status:'ready'};render();return;}
+    let networkRetries=0;
+    activeHls=new Hls({maxBufferLength:30,enableWorker:true});
+    activeHls.loadSource(url);
+    activeHls.attachMedia(video);
+    activeHls.on(Hls.Events.MANIFEST_PARSED,()=>{
+      state.player={...state.player,status:'ready',error:''};
+      if(startAt>2)video.currentTime=startAt;
+      video.play().catch(()=>{});
+      render();
+      bindPlayerProgress(state.modal?.item);
+    });
+    activeHls.on(Hls.Events.ERROR,(_event,data)=>{
+      if(!data||!data.fatal)return;
+      if(data.type===Hls.ErrorTypes.NETWORK_ERROR&&networkRetries<2){networkRetries+=1;activeHls.startLoad();return;}
+      fail('Поток не открылся. Попробуйте другую серию или откройте официальный источник ниже.');
+    });
+    bindPlayerProgress(state.modal?.item);
+  }catch(error){fail(`Не удалось запустить видео: ${error.message||'ошибка'}`);}
+}
+
+/** Loads one HLS/MP4 URL into the in-app <video> element. */
+async function playStream(url, { title='', startAt=0 } = {}) {
+  const video=document.querySelector('#owned-video');
+  if(!video)return;
+  if(activeHls){activeHls.destroy();activeHls=null;}
+  video.pause();video.removeAttribute('src');video.load();
+  const showError=message=>{state.player={...state.player,status:'error',error:message};render();};
+  if(!url){showError('Ссылка на видео не найдена.');return;}
+  state.player={...state.player,status:'loading',error:''};
+  render();
+  const isHls=/\.m3u8(?:$|[?#])/i.test(url);
+  // Android WebView (and iOS Safari) can play HLS natively. Preferring the
+  // native path avoids any CORS requirement on the CDN, which hls.js would
+  // hit when fetching segments through XHR.
+  const nativeHls=Boolean(video.canPlayType?.('application/vnd.apple.mpegurl'));
+  try{
+    if(isHls&&nativeHls){
+      video.src=url;video.load();
+      if(startAt>2)video.currentTime=startAt;
+      video.play().catch(()=>{});
+      state.player={...state.player,status:'ready'};render();
+      bindPlayerProgress(state.modal?.item);
+      video.addEventListener('error',()=>{
+        // Native path failed — retry through hls.js below.
+        playStreamViaHls(url,{startAt});
+      },{once:true});
+      return;
+    }
+    if(isHls){
+      await playStreamViaHls(url,{startAt});
+    } else {
+      video.src=url;video.load();
+      if(startAt>2)video.currentTime=startAt;
+      video.play().catch(()=>{});
+      state.player={...state.player,status:'ready'};render();
+    }
+    bindPlayerProgress(state.modal?.item);
+  }catch(error){showError(`Не удалось запустить видео: ${error.message||'ошибка'}`);}
+}
+
+/** Prepares in-app playback for an AniLibria title and starts the episode. */
+async function startAnilibriaPlayback(item, { anilibriaId, episodeIndex=0 } = {}) {
+  const id=anilibriaId||item.anilibriaId;
+  if(!id){state.player={...state.player,status:'error',error:'Нет данных воспроизведения для этого тайтла.'};render();return;}
+  state.player={...state.player,itemId:item.id,episodeIndex,source:'AniLibria',status:'loading',error:''};
+  render();
+  try{
+    const full=await fetchAnilibriaTitle(id);
+    if(state.modal?.item?.id!==item.id)return;
+    const target=findItem(item.id);
+    if(target){target.episodeList=full.episodeList;target.anilibriaId=id;target.playable=full.playable;if(!target.russianTitle)target.russianTitle=full.russianTitle;}
+    const playableIndex=Math.max(0,Math.min(episodeIndex,full.episodeList.length-1));
+    const episode=full.episodeList[playableIndex];
+    state.player={...state.player,episodeIndex:playableIndex,status:'idle',error:''};
+    render();
+    if(!episode?.hls){state.player={...state.player,status:'error',error:'Для этой серии нет прямой ссылки.'};render();return;}
+    saveProgressEntry(item.id,{episode:episode.number});
+    await playStream(episode.hls,{title:item.title});
+  }catch(error){
+    state.player={...state.player,status:'error',error:`AniLibria: ${error.message||'ошибка загрузки'}`};
+    render();
+  }
+}
+
+/** Finds an in-app source for a card that has no AniLibria id yet. */
+async function resolveInAppSource(item, { episodeIndex=0 } = {}) {
+  state.player={...state.player,itemId:item.id,status:'loading',error:''};
+  render();
+  const matches=await findAnilibriaMatches(item.russianTitle||item.title);
+  const exact=matches.find(match=>match.russianTitle===item.russianTitle)||matches[0];
+  if(!exact){state.player={...state.player,status:'error',error:'В AniLibria нет этого тайтла. Ниже — официальные источники и поиск.'};render();return;}
+  await startAnilibriaPlayback(item,{anilibriaId:exact.anilibriaId,episodeIndex});
+}
+
 async function loadProviderLinks(item) {
   try {
     const links=await findKitsuStreaming(item);
@@ -416,6 +545,7 @@ function saveProgressEntry(id, patch={}) {
     mediaType:item.mediaType,
     totalEpisodes:item.totalEpisodes||previous.totalEpisodes||0,
     episode:patch.episode??previous.episode??0,
+    anilibriaId:item.anilibriaId??previous.anilibriaId??null,
     lastPosition:patch.lastPosition??previous.lastPosition??0,
     duration:patch.duration??previous.duration??0,
     playedAt:Date.now(),
@@ -523,7 +653,7 @@ async function installLatestUpdate() {
 
 function keyShortcuts(e) {
   if((e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==='k'){e.preventDefault();document.querySelector('#search')?.focus();}
-  if(e.key==='Escape'&&state.modal){state.modal=null;render();}
+  if(e.key==='Escape'&&state.modal){state.modal=null;if(activeHls){activeHls.destroy();activeHls=null;}render();}
 }
 render();
 initializeVkAuth().then(connected=>{state.vkConnected=connected;if(state.modal?.type==='settings')render();}).catch(()=>{});
