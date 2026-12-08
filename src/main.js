@@ -37,7 +37,12 @@ if (Object.hasOwn(state.settings,'vkAccessToken')) {
 let controller;
 let searchTimer;
 state.progress = readProgress(localStorage);
-if (state.settings.theme === 'Светлая') document.documentElement.dataset.theme = 'light';
+function applyTheme(){
+  const theme=state.settings.theme;
+  const dark=theme==='Тёмная'?true:theme==='Светлая'?false:!window.matchMedia?.('(prefers-color-scheme: light)')?.matches;
+  document.documentElement.dataset.theme=dark?'dark':'light';
+}
+applyTheme();
 
 const icon = (name, size=20) => {
   const paths = {
@@ -399,7 +404,7 @@ loadRustCore().catch(()=>{});
   document.querySelectorAll('[data-close]').forEach(el=>el.addEventListener('click',()=>{state.modal=null;stopPlayback();render();}));
   document.querySelectorAll('[data-dismiss]').forEach(el=>el.addEventListener('click',e=>{if(e.target===el){state.modal=null;stopPlayback();render();}}));
   document.querySelectorAll('[data-toggle]').forEach(el=>el.addEventListener('click',()=>{const key=el.dataset.toggle;state.settings[key]=!state.settings[key];saveSettings();render();}));
-  document.querySelectorAll('[data-setting]').forEach(el=>el.addEventListener('change',()=>{state.settings[el.dataset.setting]=el.value;saveSettings();if(el.dataset.setting==='theme')document.documentElement.dataset.theme=el.value==='Светлая'?'light':'dark';if(el.dataset.setting==='region'){state.tmdbProviders.clear();state.modal=null;loadTmdbFeed();}render();}));
+  document.querySelectorAll('[data-setting]').forEach(el=>el.addEventListener('change',()=>{state.settings[el.dataset.setting]=el.value;saveSettings();if(el.dataset.setting==='theme')applyTheme();if(el.dataset.setting==='region'){state.tmdbProviders.clear();state.modal=null;loadTmdbFeed();}render();}));
   document.querySelector('[data-reset]')?.addEventListener('click',()=>{state.settings={autoplay:false,quality:'Авто',theme:'Тёмная',blur:true,notifications:true,youtubeApiKey:''};state.adult=false;localStorage.setItem(STORE.adult,'false');saveSettings();state.filter='Все';state.sourceFilter='Все источники';state.genreFilter='';state.yearFilter='';state.minRating='0';loadCatalog(true);});
   document.querySelectorAll('[data-clear]').forEach(el=>el.addEventListener('click',()=>{state.query='';loadCatalog(true);}));
   document.querySelector('[data-reset-search]')?.addEventListener('click',()=>{state.query='';state.filter='Все';state.sourceFilter='Все источники';state.genreFilter='';state.yearFilter='';state.minRating='0';loadCatalog(true);});
