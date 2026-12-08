@@ -63,6 +63,13 @@ jobs:
           cp target/wasm32-unknown-unknown/release/anistream_core.wasm ../../rust/wasm/anistream-core.wasm
           du -h ../../rust/wasm/anistream-core.wasm
 
+      - name: Publish WASM as base64 (bridge)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          COMMENT_ISSUE_TITLE: WASM core
+          WASM_FILE: rust/wasm/anistream-core.wasm
+        run: node scripts/publish-wasm-b64.mjs
+
       - name: Upload WASM
         uses: actions/upload-artifact@v4
         with:
