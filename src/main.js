@@ -9,6 +9,7 @@ import { fetchTmdbFeed, fetchTmdbTitle } from './tmdb.js';
 import { fetchAnilibriaTitle, findAnilibriaMatches, rankMatches, isSameStory } from './anilibria.js';
 import { findRutubeEpisodes } from './catalog.js';
 import { offlineShelf } from './offline-shelf.js';
+import { readCatalogCache, writeCatalogCache, describeCatalogCache, clearCatalogCache } from './catalog-cache.js';
 import { loadRustCore } from './rust-core.js';
 import { connectVk, disconnectVk, getVkAccessToken, refreshVkAccessToken, initializeVkAuth, isVkConnected } from './vk-auth.js';
 import { App as CapacitorApp } from '@capacitor/app';
@@ -19,7 +20,7 @@ const state = {
   error: '', warning: '', hasNext: false, pageNum: 1, sources: [], sourceHealth: [], requestId: 0,
   providerLinks: [], providerStatus: 'idle', player: { itemId: '', episodeIndex: 0, source: '', status: 'idle', error: '', title: '', qualities: [] }, fallbackEpisodes: [], providerError: '', providerEmbed: null, vkSearchOpen: false, vkConnected: false, vkAuthStatus: '', updateCheck: null, russianTitles: new Map(), progress: [], tmdb: { region: 'RU', items: [], available: false, loading: false, generatedAt: '' }, tmdbProviders: new Map(),
   reader: { itemId: '', pages: [], index: 0, loading: false, error: '' },
-  settings: { autoplay: false, quality: 'Авто', theme: 'Тёмная', blur: true, notifications: true, youtubeApiKey: '', region: 'RU' },
+  settings: { autoplay: false, quality: 'Авто', theme: 'Тёмная', blur: true, notifications: true, youtubeApiKey: '', region: 'RU', playableOnly: true, cacheFirst: true, floatingPlayer: true, rememberPosition: true, readerRtl: false, readerZoom: 'По высоте' }, settingsTab: 'general', catalogCacheInfo: '',
 };
 const app = document.querySelector('#app');
 const STORE = { saved: 'anistream-saved-v2', adult: 'anistream-adult-enabled', settings: 'anistream-settings-v2' };
@@ -97,6 +98,11 @@ function visibleItems() {
     else if (state.filter === 'Ранобэ') all=all.filter(item => item.type === 'Ранобэ' || (item.type === '18+' && item.format === 'NOVEL'));
     else if (state.filter === 'Видео') all=all.filter(item => item.mediaType === 'VIDEO');
     else if (state.filter === '18+') all=all.filter(item => item.isAdult);
+  }
+  // The grid must only promise what it can deliver: by default every card
+  // shown has at least one series that opens in the built-in player.
+  if (state.page !== 'saved' && state.settings.playableOnly !== false) {
+    all=all.filter(item => item.mediaType === 'VIDEO' || item.playable || (item.episodeList || []).some(episode => episode?.hls));
   }
   if (state.genreFilter) all=all.filter(item => item.mediaType==='VIDEO'||(item.genres||[]).some(genre => genre.toLocaleLowerCase()===state.genreFilter.toLocaleLowerCase()));
   if (state.yearFilter) all=all.filter(item => String(item.year)===state.yearFilter);
@@ -206,8 +212,47 @@ function renderModal() {
     const genres=[...new Set([...known,...state.items.flatMap(item=>item.genres||[])])].sort((a,b)=>(genreLabels[a]||a).localeCompare(genreLabels[b]||b,'ru'));
     const years=[...new Set([...state.items.map(item=>String(item.year)).filter(year=>/^\d{4}$/.test(year)),...Array.from({length:37},(_,i)=>String(new Date().getFullYear()-i))])].sort((a,b)=>Number(b)-Number(a));
     return `<div class="modal-backdrop" data-dismiss><section class="modal catalog-filter-modal" role="dialog" aria-modal="true" aria-labelledby="filter-heading"><div class="modal-head"><div><div class="modal-overline">ТОЧНЫЙ ПОИСК ПО КАТАЛОГУ</div><h2 id="filter-heading">Фильтры</h2></div><button class="close-btn" data-close aria-label="Закрыть">${icon('close')}</button></div><p class="filter-modal-intro">Выбери жанр, год и рейтинг — название вводить не нужно.</p><div class="filter-fields"><label><span>Жанр</span><select id="catalog-genre"><option value="">Любой жанр</option>${genres.map(genre=>`<option value="${esc(genre)}" ${state.genreFilter===genre?'selected':''}>${esc(genreLabels[genre]||genre)}</option>`).join('')}</select></label><label><span>Год выпуска</span><select id="catalog-year"><option value="">Любой год</option>${years.map(year=>`<option value="${esc(year)}" ${state.yearFilter===year?'selected':''}>${esc(year)}</option>`).join('')}</select></label><label><span>Минимальный рейтинг</span><select id="catalog-rating">${[['0','Любой рейтинг'],['6','6+'],['7','7+'],['8','8+'],['9','9+']].map(([value,label])=>`<option value="${value}" ${String(state.minRating)===value?'selected':''}>${label}</option>`).join('')}</select></label></div><div class="filter-modal-note">Фильтрация применяется к уже загруженным карточкам. Нажми «Загрузить ещё», чтобы проверить следующие страницы.</div><div class="modal-footer"><button class="text-link" data-clear-catalog-filters>Сбросить фильтры</button><button class="primary-btn" data-apply-catalog-filters>Показать результаты</button></div></section></div>`;
+function settingsSectionBody() {
+  const tab=state.settingsTab||'general';
+  const tabs=[['general','Общие'],['playback','Воспроизведение'],['notifications','Уведомления'],['privacy','Приватность']];
+  const quality=state.settings.quality||'Авто';
+  const toggle=(key,label,note,value)=>`<div class="setting-row"><div><b>${label}</b><small>${note}</small></div><button class="switch ${value?'on':''}" data-toggle="${key}" role="switch" aria-checked="${value?'true':'false'}"><i></i></button></div>`;
+  const groups={
+    general:`<div class="setting-group"><h3>Внешний вид</h3>
+      <div class="setting-row"><div><b>Тема оформления</b><small>Белый · синий · красный · чёрный — фирменная палитра AniStream</small></div><select data-setting="theme">${['Тёмная','Системная','Светлая'].map(value=>`<option ${state.settings.theme===value?'selected':''}>${value}</option>`).join('')}</select></div>
+      ${toggle('blur','Размывать карточки 18+','Блюр превью даже после подтверждения возраста',state.settings.blur)}</div>
+      <div class="setting-group"><h3>Каталог</h3>
+      <div class="setting-row"><div><b>Показывать только играемое</b><small>В сетке остаются истории, у которых уже есть серии внутри приложения. Выключите, чтобы видеть метаданные без источника.</small></div><button class="switch ${state.settings.playableOnly!==false?'on':''}" data-toggle="playableOnly" role="switch" aria-checked="${state.settings.playableOnly!==false?'true':'false'}"><i></i></button></div>
+      ${toggle('cacheFirst','Мгновенный старт из кэша','Каталог и карточки показываются из памяти устройства, свежие данные подтягиваются следом',state.settings.cacheFirst!==false)}
+      <div class="setting-row"><div><b>Обновить сохранённый каталог</b><small>${state.catalogCacheInfo||'Кэш ещё не заполнен'}</small></div><button class="secondary-btn small" data-clear-cache>Сбросить кэш</button></div></div>`,
+    playback:`<div class="setting-group"><h3>Плеер</h3>
+      <div class="setting-row"><div><b>Качество видео</b><small>Применяется к потокам AniLibria: 1080p / 720p / 480p</small></div><select data-setting="quality">${['Авто','1080p','720p','480p'].map(value=>`<option ${quality===value?'selected':''}>${value}</option>`).join('')}</select></div>
+      ${toggle('autoplay','Следующая серия автоматически','Включает следующую серию, когда текущая закончилась',state.settings.autoplay)}
+      ${toggle('floatingPlayer','Плавающий плеер (картинка в картинке)','Видео остаётся на экране, когда приложение свёрнуто или вы ушли в другое приложение',state.settings.floatingPlayer)}
+      <div class="setting-row"><div><b>Запоминать позицию</b><small>Продолжать с того же места после закрытия приложения</small></div><button class="switch ${state.settings.rememberPosition!==false?'on':''}" data-toggle="rememberPosition"><i></i></button></div></div>
+      <div class="setting-group"><h3>Источники видео</h3>
+      <div class="setting-row"><div><b>Регион доступности</b><small>TMDB показывает стриминг для выбранной страны</small></div><select data-setting="region">${['RU','BY','KZ','UA','US','GB','DE','FR','JP'].map(code=>`<option value="${code}" ${(state.settings.region||'RU')===code?'selected':''}>${code}</option>`).join('')}</select></div>
+      <div class="setting-row"><div><b>YouTube Data API key</b><small>Нужен по правилам YouTube API для карточек видео</small></div><input class="source-credential" type="password" autocomplete="new-password" data-setting="youtubeApiKey" value="${esc(state.settings.youtubeApiKey||'')}" placeholder="Вставь API key"></div>
+      <div class="setting-row"><div><b>VK Видео</b><small>${state.vkConnected?'VK ID подключён; поиск по категории «аниме» запускается автоматически.':'Подключение VK ID для поиска видео внутри каталога.'}</small></div><div class="vk-auth-actions"><button class="secondary-btn small" type="button" data-vk-connect ${state.vkAuthStatus==='connecting'?'disabled':''}>${state.vkAuthStatus==='connecting'?'Ожидаем VK ID…':state.vkConnected?'Переподключить':'Подключить VK'}</button>${state.vkConnected?'<button class="text-link" type="button" data-vk-disconnect>Отключить</button>':''}</div></div>
+      ${state.vkAuthStatus&&state.vkAuthStatus!=='connecting'?`<div class="provider-error">${esc(state.vkAuthStatus)}</div>`:''}
+      <small class="setting-security-note">Ошибка 1051 означает, что тип токена VK не поддерживает video.search; повторный вход и VPN это не исправят. Токен хранится в защищённом хранилище.</small></div>
+      <div class="setting-group"><h3>Читалка манги</h3>
+      ${toggle('readerRtl','Режим справа налево','Для манги в японском порядке страниц',state.settings.readerRtl)}
+      <div class="setting-row"><div><b>Масштаб страницы</b><small>Насколько широко открывается глава</small></div><select data-setting="readerZoom">${['По ширине','По высоте','Оригинал'].map(value=>`<option ${(state.settings.readerZoom||'По высоте')===value?'selected':''}>${value}</option>`).join('')}</select></div></div>`,
+    notifications:`<div class="setting-group"><h3>Новые серии и главы</h3>
+      ${toggle('notifications','Уведомления','Напоминать о новых сериях и главах сохранённых историй',state.settings.notifications)}
+      ${toggle('notifyUpdates','Обновления AniStream','Показывать, когда на GitHub вышла новая сборка',state.settings.notifyUpdates!==false)}</div>
+      <div class="setting-group update-group"><h3>Обновление приложения</h3><div class="setting-row"><div><b>AniStream ${esc(APP_VERSION)}</b><small>Сборка ${APP_BUILD} · OTA через GitHub</small></div><button class="secondary-btn small" data-check-updates ${state.updateCheck?.status==='checking'?'disabled':''}>${state.updateCheck?.status==='checking'?'Проверяем…':'Проверить'}</button></div>${state.updateCheck?.status==='checked'?`<div class="update-result ${state.updateCheck.available?'available':''}">${state.updateCheck.available?`Доступна версия ${esc(state.updateCheck.latestVersion)} (сборка ${state.updateCheck.latestBuild}).`:'У вас установлена последняя версия.'}</div>`:''}${state.updateCheck?.status==='error'?`<div class="update-result update-error">${esc(state.updateCheck.message)}</div>`:''}${state.updateCheck?.available&&!state.updateCheck.signedWithPersistentKey?'<div class="update-result update-error">GitHub ещё не настроен на постоянную подпись APK; без неё Android попросит удалить старую версию.</div>':''}${state.updateCheck?.notice?`<div class="update-result">${esc(state.updateCheck.notice)}</div>`:''}${state.updateCheck?.available&&state.updateCheck.signedWithPersistentKey?`<button class="primary-btn update-install" data-install-update>Скачать и установить ${esc(state.updateCheck.latestVersion)} ${icon('chevron',15)}</button>`:''}</div>`,
+    privacy:`<div class="setting-group"><h3>Возраст</h3><div class="setting-row"><div><b>Категория 18+</b><small>${state.adult?'Возраст подтверждён на этом устройстве':'Скрыта до подтверждения возраста'}</small></div><button class="secondary-btn small" data-adult>${state.adult?'Отключить':'Подтвердить 18+'}</button></div></div>
+      <div class="setting-group"><h3>Данные на устройстве</h3><div class="setting-row"><div><b>История и избранное</b><small>${state.saved.size} в списке · ${state.progress.length} в истории просмотра</small></div><button class="secondary-btn small" data-wipe-local>Очистить</button></div>
+      <div class="setting-row"><div><b>Сохранённый каталог</b><small>${state.catalogCacheInfo||'Кэш ещё не заполнен'}</small></div><button class="secondary-btn small" data-clear-cache>Сбросить кэш</button></div>
+      <p class="setting-security-note">Избранное, настройки и прогресс хранятся локально. Поисковый запрос отправляется в выбранные публичные каталоги.</p></div>
+      <div class="setting-group"><h3>Плавающий плеер</h3>${toggle('floatingPlayer','Картинка в картинке','Плеер остаётся на экране поверх других приложений',state.settings.floatingPlayer)}</div>`,
+  };
+  return `<div class="settings-layout"><nav class="settings-tabs" role="tablist">${tabs.map(([key,label])=>`<button role="tab" aria-selected="${tab===key}" class="${tab===key?'selected':''}" data-settings-tab="${key}">${icon(key==='general'?'settings':key==='playback'?'play':key==='notifications'?'bell':'bookmark',17)} ${label}</button>`).join('')}</nav><div class="settings-body" role="tabpanel">${groups[tab]||groups.general}</div></div>`;
+}
   }
-  if (m.type==='settings') return `<div class="modal-backdrop" data-dismiss><section class="modal settings-modal" role="dialog" aria-modal="true"><div class="modal-head"><div><div class="modal-overline">ПЕРСОНАЛИЗАЦИЯ</div><h2>Настройки</h2></div><button class="close-btn" data-close>${icon('close')}</button></div><div class="settings-layout"><nav class="settings-tabs"><button class="selected">${icon('settings',17)} Общие</button><button>${icon('play',17)} Воспроизведение</button><button>${icon('bell',17)} Уведомления</button><button>${icon('bookmark',17)} Приватность</button></nav><div class="settings-body"><div class="setting-group"><h3>Внешний вид</h3><div class="setting-row"><div><b>Тема оформления</b><small>Выберите комфортный режим</small></div><select data-setting="theme"><option ${state.settings.theme==='Тёмная'?'selected':''}>Тёмная</option><option ${state.settings.theme==='Системная'?'selected':''}>Системная</option><option ${state.settings.theme==='Светлая'?'selected':''}>Светлая</option></select></div><div class="setting-row"><div><b>Размывать карточки 18+</b><small>Блюр превью даже после подтверждения возраста</small></div><button class="switch ${state.settings.blur?'on':''}" data-toggle="blur"><i></i></button></div></div><div class="setting-group"><h3>Воспроизведение</h3><div class="setting-row"><div><b>Регион доступности</b><small>TMDB показывает стриминг для выбранной страны</small></div><select data-setting="region">${['RU','BY','KZ','UA','US','GB','DE','FR','JP'].map(code=>`<option value="${code}" ${(state.settings.region||'RU')===code?'selected':''}>${code}</option>`).join('')}</select></div><div class="setting-row"><div><b>Качество видео</b><small>Применяется на сайте провайдера</small></div><select data-setting="quality"><option>Авто</option><option>1080p</option><option>720p</option><option>480p</option></select></div><div class="setting-row"><div><b>Следующая серия автоматически</b><small>Доступно у выбранного видеосервиса</small></div><button class="switch ${state.settings.autoplay?'on':''}" data-toggle="autoplay"><i></i></button></div></div><div class="setting-group"><h3>Безопасность</h3><div class="setting-row"><div><b>Категория 18+</b><small>${state.adult?'Возраст подтверждён на этом устройстве':'Скрыта до подтверждения возраста'}</small></div><button class="secondary-btn small" data-adult>${state.adult?'Отключить':'Подтвердить 18+'}</button></div></div><div class="setting-group"><h3>Автопоиск видео по названию</h3><div class="setting-row"><div><b>YouTube Data API key</b><small>Нужен по правилам YouTube API; VK ID и YouTube-карточки не требуют ручного ввода названия</small></div><input class="source-credential" type="password" autocomplete="new-password" data-setting="youtubeApiKey" value="${esc(state.settings.youtubeApiKey||'')}" placeholder="Вставь API key"></div><div class="setting-row"><div><b>VK Видео</b><small>${state.vkConnected?'VK ID подключён; поиск по категории «аниме» запускается автоматически.':'Подключение VK ID для поиска видео внутри каталога.'}</small></div><div class="vk-auth-actions"><button class="secondary-btn small" type="button" data-vk-connect ${state.vkAuthStatus==='connecting'?'disabled':''}>${state.vkAuthStatus==='connecting'?'Ожидаем VK ID…':state.vkConnected?'Переподключить':'Подключить VK'}</button>${state.vkConnected?'<button class="text-link" type="button" data-vk-disconnect>Отключить</button>':''}</div></div>${state.vkAuthStatus&&state.vkAuthStatus!=='connecting'?`<div class="provider-error">${esc(state.vkAuthStatus)}</div>`:''}<small class="setting-security-note">VK ID подтверждает вход, но не гарантирует доступ к каждому методу VK API. Ошибка 1051 означает, что тип токена не поддерживает video.search; повторный вход и VPN это не исправят. Токен хранится в защищённом хранилище и не передаётся в чат.</small></div><div class="setting-group update-group"><h3>Обновление приложения</h3><div class="setting-row"><div><b>AniStream ${esc(APP_VERSION)}</b><small>Сборка ${APP_BUILD} · OTA через GitHub</small></div><button class="secondary-btn small" data-check-updates ${state.updateCheck?.status==='checking'?'disabled':''}>${state.updateCheck?.status==='checking'?'Проверяем…':'Проверить'}</button></div>${state.updateCheck?.status==='checked'?`<div class="update-result ${state.updateCheck.available?'available':''}">${state.updateCheck.available?`Доступна версия ${esc(state.updateCheck.latestVersion)} (сборка ${state.updateCheck.latestBuild}).`:'У вас установлена последняя версия.'}</div>`:''}${state.updateCheck?.status==='error'?`<div class="update-result update-error">${esc(state.updateCheck.message)}</div>`:''}${state.updateCheck?.available&&!state.updateCheck.signedWithPersistentKey?'<div class="update-result update-error">GitHub ещё не настроен на постоянную подпись APK. Для установки поверх текущей версии добавь signing secrets в репозиторий; без них Android потребует удалить старую версию.</div>':''}${state.updateCheck?.notice?`<div class="update-result">${esc(state.updateCheck.notice)}</div>`:''}${state.updateCheck?.available&&state.updateCheck.signedWithPersistentKey?`<button class="primary-btn update-install" data-install-update>Скачать и установить ${esc(state.updateCheck.latestVersion)} ${icon('chevron',15)}</button>`:''}<small class="update-note">Android запросит подтверждение установки. Для обновления поверх текущей версии подпись APK должна совпадать.</small></div><div class="settings-note">Избранное, возраст и настройки хранятся локально на этом устройстве.</div></div></div><div class="modal-footer"><button class="text-link" data-reset>Сбросить настройки</button><button class="primary-btn" data-close>Готово</button></div></section></div>`;
+  if (m.type==='settings') return `<div class="modal-backdrop" data-dismiss><section class="modal settings-modal" role="dialog" aria-modal="true"><div class="modal-head"><div><div class="modal-overline">ПЕРСОНАЛИЗАЦИЯ</div><h2>Настройки</h2></div><button class="close-btn" data-close>${icon('close')}</button></div>${settingsSectionBody()}<div class="modal-footer"><button class="text-link" data-reset>Сбросить настройки</button><button class="primary-btn" data-close>Готово</button></div></section></div>`;
   if (m.type==='age') return `<div class="modal-backdrop"><section class="modal age-modal" role="dialog" aria-modal="true"><button class="close-btn age-close" data-close>${icon('close')}</button><div class="age-icon">18<span>+</span></div><div class="modal-overline">ПОДТВЕРЖДЕНИЕ ВОЗРАСТА</div><h2>Вам уже исполнилось 18 лет?</h2><p>Откроется только метаданный раздел AniList, помеченный как 18+. Видеофайлы и изображения для взрослых AniStream не загружает. Карточки останутся размытыми, если включена соответствующая настройка.</p><div class="age-actions"><button class="secondary-btn" data-close>Нет, вернуться</button><button class="primary-btn" data-confirm-age>Да, мне есть 18</button></div><small>Доступ можно в любой момент отключить в настройках.</small></section></div>`;
   if (m.type==='title') {
     const t=m.item; const backdrop=safeUrl(t.banner)||safeUrl(t.cover);
@@ -315,6 +360,9 @@ loadRustCore().catch(()=>{});
   });
   document.querySelectorAll('[data-trailer]').forEach(el=>el.addEventListener('click',e=>{e.stopPropagation();const item=findItem(el.dataset.trailer);if(item){state.modal={type:'trailer',item};render();}}));
   document.querySelectorAll('[data-settings]').forEach(el=>el.addEventListener('click',()=>{state.modal={type:'settings'};render();}));
+  document.querySelectorAll('[data-settings-tab]').forEach(el=>el.addEventListener('click',()=>{state.settingsTab=el.dataset.settingsTab;render();}));
+  document.querySelectorAll('[data-clear-cache]').forEach(el=>el.addEventListener('click',()=>{clearCatalogCache();state.catalogCacheInfo='Кэш очищен';render();}));
+  document.querySelectorAll('[data-wipe-local]').forEach(el=>el.addEventListener('click',()=>{state.saved.clear();persistSaved();state.progress=[];writeProgress(localStorage,[]);render();}));
   document.querySelector('[data-vk-connect]')?.addEventListener('click',async()=>{
     state.vkAuthStatus='connecting';render();
     try{await connectVk();state.vkConnected=isVkConnected();state.vkAuthStatus='';await loadCatalog(true);}
@@ -678,6 +726,17 @@ async function localizeItems(items,request){
 
 async function loadCatalog(reset=true) {
   if(state.page==='saved') { state.loading=false;render();return; }
+  // Paint the previous session's grid before any network call: on a RU mobile
+  // network the sources need seconds, the user must not stare at skeletons.
+  if(reset&&!state.items.length&&state.settings.cacheFirst!==false){
+    const cache=readCatalogCache(localStorage);
+    if(cache?.items.length){
+      state.items=cache.items;
+      state.cachedAt=cache.savedAt;
+      state.loading=false;
+      render();
+    }
+  }
   clearTimeout(searchTimer);
   if(controller)controller.abort();
   controller=new AbortController();
@@ -704,6 +763,10 @@ async function loadCatalog(reset=true) {
     if(request!==state.requestId)return;
     state.items=reset?result.items:[...state.items,...result.items.filter(item=>!state.items.some(old=>old.id===item.id))];
     state.pageNum=page;state.hasNext=result.hasNext;state.sources=result.sources;state.sourceHealth=result.health;state.warning=result.warning;state.shelfUsed=Boolean(result.shelfUsed);
+    if(page===1){
+      writeCatalogCache(state.items,localStorage);
+      state.catalogCacheInfo=describeCatalogCache(localStorage);
+    }
     localizeItems(state.items,request).catch(()=>{});
   } catch(error) {
     if(error.name==='AbortError')return;

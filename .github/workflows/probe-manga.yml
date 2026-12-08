@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
   push:
     branches: [arena/fea58b73-anistream]
-    paths: ['scripts/probe-manga.mjs']
+    paths: ['scripts/probe-manga*.mjs']
 permissions:
   contents: read
   issues: write
@@ -16,4 +16,4 @@ jobs:
         with: { node-version: '20' }
       - env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: node scripts/probe-manga.mjs
+        run: node scripts/probe-manga-cors.mjs
