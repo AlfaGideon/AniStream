@@ -33,7 +33,22 @@
 API — `https://anilibria.top/api/v1`, у него есть CORS, а серии лежат в
 `/anime/releases/{id}` в полях `hls_480`/`hls_720`/`hls_1080`.
 
-### Ядро на Rust
+### Ядро на Rust: что уже перенесено
+
+| слой | язык | где |
+| --- | --- | --- |
+| разбор JSON AniLibria (все выпуски, серии, HLS) | **Rust** | `rust/anistream-core/src/json.rs`, `release.rs` |
+| слияние каталога (дедуп по MAL id и названию) | **Rust** | `merge.rs` |
+| нормализация названий, ранжирование поиска, качество, HLS-детект | **Rust** | `lib.rs` |
+| сеть, кэши, каталоги AniList/Jikan/Kitsu | JS | `src/http.js`, `src/catalog.js` |
+| UI, плеер, WebView | JS/DOM | `src/main.js` |
+
+Rust-модуль — 51 КБ WebAssembly (29 КБ gzip) без аллокатора: JSON-парсер
+zero-copy, строки в внутреннем пуле, `Vec` на bump-арене. 14 `cargo test` на
+раннере, 66 JS-тестов локально; при недоступном WebAssembly всё падает обратно
+на JS-реализации, поэтому приложение не ломается.
+
+### Как пополняется Rust-код
 
 `rust/anistream-core` — модуль WebAssembly (5.6 КБ, без аллокатора): нормализация
 названий с корректным регистром кириллицы, сравнение тайтлов, ранжирование
