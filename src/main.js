@@ -10,6 +10,7 @@ import { fetchAnilibriaTitle, findAnilibriaMatches, rankMatches, isSameStory } f
 import { findRutubeEpisodes } from './catalog.js';
 import { offlineShelf } from './offline-shelf.js';
 import { readCatalogCache, writeCatalogCache, describeCatalogCache, clearCatalogCache } from './catalog-cache.js';
+import { searchManga, fetchMangaTitle, fetchChapterPages, pageFallbackUrl } from './manga.js';
 import { loadRustCore } from './rust-core.js';
 import { connectVk, disconnectVk, getVkAccessToken, refreshVkAccessToken, initializeVkAuth, isVkConnected } from './vk-auth.js';
 import { App as CapacitorApp } from '@capacitor/app';
@@ -107,7 +108,13 @@ function visibleItems() {
   // The grid must only promise what it can deliver: by default every card
   // shown has at least one series that opens in the built-in player.
   if (state.page !== 'saved' && state.settings.playableOnly !== false) {
-    all=all.filter(item => item.mediaType === 'VIDEO' || item.playable || (item.episodeList || []).some(episode => episode?.hls));
+    all=all.filter(item => {
+      if (item.mediaType === 'VIDEO') return true;
+      // Manga is "playable" when the reader can open it: chapters exist in a
+      // language we support.
+      if (item.mediaType === 'MANGA') return item.readable !== false;
+      return item.playable || (item.episodeList || []).some(episode => episode?.hls);
+    });
   }
   if (state.genreFilter) all=all.filter(item => item.mediaType==='VIDEO'||(item.genres||[]).some(genre => genre.toLocaleLowerCase()===state.genreFilter.toLocaleLowerCase()));
   if (state.yearFilter) all=all.filter(item => String(item.year)===state.yearFilter);
@@ -120,7 +127,7 @@ function hero(item) {
   if (!item) return `<section class="hero hero-empty"><div class="hero-content"><div class="eyebrow"><span class="live-dot"></span> ANISTREAM · КАТАЛОГ</div><div class="hero-kicker">${state.loading?'ЗАГРУЖАЕМ КАТАЛОГ':'КАТАЛОГ ИСТОРИЙ'}</div><h1>${state.loading?'Находим вашу':'Аниме, манга'}<br><em>${state.loading?'следующую историю':'и ранобэ — вместе'}</em></h1><p class="hero-description">Аниме с русской озвучкой играет прямо в AniStream: серии AniLibria открываются во встроенном плеере с HLS, без перехода на другие сайты.</p><div class="hero-actions"><button class="primary-btn" data-page="catalog">Открыть каталог ${icon('chevron',16)}</button></div></div></section>`;
   const backdrop = safeUrl(item.banner) || safeUrl(item.cover);
   const yt = trailerUrl(item);
-  return `<section class="hero" ${backdrop?`style="--hero-image:url('${esc(backdrop)}')"`:''}><div class="hero-shade"></div><div class="hero-content"><div class="eyebrow"><span class="live-dot"></span> ${item.source==='AniLibria'?'СМОТРЕТЬ В ПРИЛОЖЕНИИ':'ПОПУЛЯРНОЕ В ANILIST'} <span class="eyebrow-line"></span> ${esc(item.year)}</div><div class="hero-kicker">${esc(item.type)} · ${esc(item.format||'')}</div><h1>${esc(item.title)}</h1><p class="hero-description">${esc(item.description).slice(0,180)}${item.description.length>180?'…':''}</p><div class="hero-meta"><span class="rating-pill">${icon('star',14)} ${esc(item.rating)}</span><span>${esc(item.year)}</span><i></i><span>${esc(countLabel(item))}</span><i></i><span class="genre-text">${esc((item.genres||[]).slice(0,2).join(' · '))}</span></div><div class="hero-actions"><button class="primary-btn" data-watch="${esc(item.id)}">${icon('play',17)} ${state.progress.some(entry=>entry.id===item.id)?'Продолжить':item.playable||item.anilibriaId?'Смотреть в приложении':'Найти и смотреть'}</button><button class="secondary-btn" data-open="${esc(item.id)}">Подробнее ${icon('chevron',16)}</button><button class="round-btn" data-save="${esc(item.id)}" aria-label="В список">${icon(state.saved.has(item.id)?'check':'plus',20)}</button></div><div class="hero-footnote"><span>METADATA BY <b>${esc(item.source)}</b></span><div class="hero-progress"><span></span></div><button class="sound-toggle" data-trailer="${esc(item.id)}">${yt?'Официальный трейлер':'Найти трейлер'} ${icon('play',13)}</button></div></div><div class="hero-side-label">ANISTREAM · ОТКРЫТЫЕ КАТАЛОГИ <span>✦</span></div></section>`;
+  return `<section class="hero" ${backdrop?`style="--hero-image:url('${esc(backdrop)}')"`:''}><div class="hero-shade"></div><div class="hero-content"><div class="eyebrow"><span class="live-dot"></span> ${item.source==='AniLibria'?'СМОТРЕТЬ В ПРИЛОЖЕНИИ':'ПОПУЛЯРНОЕ В ANILIST'} <span class="eyebrow-line"></span> ${esc(item.year)}</div><div class="hero-kicker">${esc(item.type)} · ${esc(item.format||'')}</div><h1>${esc(item.title)}</h1><p class="hero-description">${esc(item.description).slice(0,180)}${item.description.length>180?'…':''}</p><div class="hero-meta"><span class="rating-pill">${icon('star',14)} ${esc(item.rating)}</span><span>${esc(item.year)}</span><i></i><span>${esc(countLabel(item))}</span><i></i><span class="genre-text">${esc((item.genres||[]).slice(0,2).join(' · '))}</span></div><div class="hero-actions"><button class="primary-btn" data-watch="${esc(item.id)}">${icon(item.mediaType==='MANGA'?'book':'play',17)} ${state.progress.some(entry=>entry.id===item.id)?'Продолжить':item.mediaType==='MANGA'?(item.readable===false?'Найти и читать':'Читать в приложении'):item.playable||item.anilibriaId?'Смотреть в приложении':'Найти и смотреть'}</button><button class="secondary-btn" data-open="${esc(item.id)}">Подробнее ${icon('chevron',16)}</button><button class="round-btn" data-save="${esc(item.id)}" aria-label="В список">${icon(state.saved.has(item.id)?'check':'plus',20)}</button></div><div class="hero-footnote"><span>METADATA BY <b>${esc(item.source)}</b></span><div class="hero-progress"><span></span></div><button class="sound-toggle" data-trailer="${esc(item.id)}">${yt?'Официальный трейлер':'Найти трейлер'} ${icon('play',13)}</button></div></div><div class="hero-side-label">ANISTREAM · ОТКРЫТЫЕ КАТАЛОГИ <span>✦</span></div></section>`;
 }
 function toolbar() {
   const title = state.query ? 'Результаты поиска' : state.page==='saved'?'Мой список':state.page==='manga'?'Манга и ранобэ':state.page==='home'?'Популярное сейчас':'Каталог';
@@ -170,13 +177,22 @@ function render() {
       ${home?section('Следующая глава или серия','Продолжайте открывать миры из связанных каталогов',items.slice(1,5),'Каталог'):''}
       ${home?adultSection():''}
       <footer class="footer"><span>© AniStream</span><span>Каталог обновляется из подключённых источников <b>✦</b></span><span><a href="#" data-info="sources">Источники и данные</a><a href="#" data-info="privacy">Конфиденциальность</a></span></footer>
-      </div></main>${state.modal?renderModal():''}</div>`;
+      </div></main><div id="floating-player" class="pi-window ${state.player.floating?'open':''}" ${state.player.floating?'':'hidden'}>
+        <div class="pi-head"><span>${icon('play',13)} ${esc(state.player.title||state.modal?.item?.russianTitle||state.modal?.item?.title||'AniStream')}</span><button class="pi-close" data-float-close aria-label="Остановить">${icon('close',14)}</button></div>
+        <div class="pi-body"></div>
+        <div class="pi-foot"><button class="text-link" data-float>${state.modal?'Закрепить в окне':'Открыть плеер'}</button></div>
+      </div>${state.modal?renderModal():''}</div>`;
   bind();
   // The <video> node is created once and moved into the freshly rendered stage:
   // re-creating it would orphan the running HLS session, so the stream played in
   // a detached element and the user saw a player that never started.
   const stage=document.querySelector('#player-stage');
   if(stage&&!stage.contains(getPlayerVideo()))stage.append(getPlayerVideo());
+  // Floating mode keeps <video> alive in a fixed window at the corner of the
+  // screen, so leaving the modal or opening another screen does not stop it.
+  const floatHost=document.querySelector('#floating-player');
+  if(floatHost&&state.player.floating&&!floatHost.contains(getPlayerVideo()))floatHost.append(getPlayerVideo());
+  else if(state.modal?.type==='watch'&&!state.player.floating&&floatHost?.contains(getPlayerVideo())&&stage)stage.append(getPlayerVideo());
   if (keepFocus) { const input=document.querySelector('#search'); input?.focus(); input?.setSelectionRange(cursor,cursor); }
 }
 function tmdbSection(){
@@ -208,15 +224,6 @@ function trailerUrl(item) {
   if (String(item.trailer.site).toLowerCase() === 'dailymotion') return `https://www.dailymotion.com/embed/video/${encodeURIComponent(item.trailer.id)}`;
   return '';
 }
-function renderModal() {
-  const m=state.modal;
-  if (!m) return '';
-  if (m.type==='filters') {
-    const genreLabels={Action:'Экшен',Adventure:'Приключения',Comedy:'Комедия',Drama:'Драма',Fantasy:'Фэнтези',Horror:'Ужасы',Mystery:'Детектив',Romance:'Романтика','Sci-Fi':'Фантастика','Slice of Life':'Повседневность',Sports:'Спорт',Supernatural:'Сверхъестественное',Thriller:'Триллер',Psychological:'Психология',Mecha:'Меха',Music:'Музыка',Historical:'Историческое',School:'Школа',Magic:'Магия'};
-    const known=['Action','Adventure','Comedy','Drama','Fantasy','Horror','Mystery','Romance','Sci-Fi','Slice of Life','Sports','Supernatural','Thriller','Psychological','Mecha','Music','Historical','School','Magic'];
-    const genres=[...new Set([...known,...state.items.flatMap(item=>item.genres||[])])].sort((a,b)=>(genreLabels[a]||a).localeCompare(genreLabels[b]||b,'ru'));
-    const years=[...new Set([...state.items.map(item=>String(item.year)).filter(year=>/^\d{4}$/.test(year)),...Array.from({length:37},(_,i)=>String(new Date().getFullYear()-i))])].sort((a,b)=>Number(b)-Number(a));
-    return `<div class="modal-backdrop" data-dismiss><section class="modal catalog-filter-modal" role="dialog" aria-modal="true" aria-labelledby="filter-heading"><div class="modal-head"><div><div class="modal-overline">ТОЧНЫЙ ПОИСК ПО КАТАЛОГУ</div><h2 id="filter-heading">Фильтры</h2></div><button class="close-btn" data-close aria-label="Закрыть">${icon('close')}</button></div><p class="filter-modal-intro">Выбери жанр, год и рейтинг — название вводить не нужно.</p><div class="filter-fields"><label><span>Жанр</span><select id="catalog-genre"><option value="">Любой жанр</option>${genres.map(genre=>`<option value="${esc(genre)}" ${state.genreFilter===genre?'selected':''}>${esc(genreLabels[genre]||genre)}</option>`).join('')}</select></label><label><span>Год выпуска</span><select id="catalog-year"><option value="">Любой год</option>${years.map(year=>`<option value="${esc(year)}" ${state.yearFilter===year?'selected':''}>${esc(year)}</option>`).join('')}</select></label><label><span>Минимальный рейтинг</span><select id="catalog-rating">${[['0','Любой рейтинг'],['6','6+'],['7','7+'],['8','8+'],['9','9+']].map(([value,label])=>`<option value="${value}" ${String(state.minRating)===value?'selected':''}>${label}</option>`).join('')}</select></label></div><div class="filter-modal-note">Фильтрация применяется к уже загруженным карточкам. Нажми «Загрузить ещё», чтобы проверить следующие страницы.</div><div class="modal-footer"><button class="text-link" data-clear-catalog-filters>Сбросить фильтры</button><button class="primary-btn" data-apply-catalog-filters>Показать результаты</button></div></section></div>`;
 function settingsSectionBody() {
   const tab=state.settingsTab||'general';
   const tabs=[['general','Общие'],['playback','Воспроизведение'],['notifications','Уведомления'],['privacy','Приватность']];
@@ -226,15 +233,15 @@ function settingsSectionBody() {
     general:`<div class="setting-group"><h3>Внешний вид</h3>
       <div class="setting-row"><div><b>Тема оформления</b><small>Белый · синий · красный · чёрный — фирменная палитра AniStream</small></div><select data-setting="theme">${['Тёмная','Системная','Светлая'].map(value=>`<option ${state.settings.theme===value?'selected':''}>${value}</option>`).join('')}</select></div>
       ${toggle('blur','Размывать карточки 18+','Блюр превью даже после подтверждения возраста',state.settings.blur)}</div>
-      <div class="setting-group"><h3>Каталог</h3>
-      <div class="setting-row"><div><b>Показывать только играемое</b><small>В сетке остаются истории, у которых уже есть серии внутри приложения. Выключите, чтобы видеть метаданные без источника.</small></div><button class="switch ${state.settings.playableOnly!==false?'on':''}" data-toggle="playableOnly" role="switch" aria-checked="${state.settings.playableOnly!==false?'true':'false'}"><i></i></button></div>
+      <div class="setting-group"><h3>Каталог</h3>${toggle('playableOnly','Показывать только играемое','В сетке остаются истории, у которых уже есть серии внутри приложения. Выключите, чтобы видеть метаданные без источника.',state.settings.playableOnly!==false)}</div>
       ${toggle('cacheFirst','Мгновенный старт из кэша','Каталог и карточки показываются из памяти устройства, свежие данные подтягиваются следом',state.settings.cacheFirst!==false)}
       <div class="setting-row"><div><b>Обновить сохранённый каталог</b><small>${state.catalogCacheInfo||'Кэш ещё не заполнен'}</small></div><button class="secondary-btn small" data-clear-cache>Сбросить кэш</button></div></div>`,
     playback:`<div class="setting-group"><h3>Плеер</h3>
       <div class="setting-row"><div><b>Качество видео</b><small>Применяется к потокам AniLibria: 1080p / 720p / 480p</small></div><select data-setting="quality">${['Авто','1080p','720p','480p'].map(value=>`<option ${quality===value?'selected':''}>${value}</option>`).join('')}</select></div>
       ${toggle('autoplay','Следующая серия автоматически','Включает следующую серию, когда текущая закончилась',state.settings.autoplay)}
       ${toggle('floatingPlayer','Плавающий плеер (картинка в картинке)','Видео остаётся на экране, когда приложение свёрнуто или вы ушли в другое приложение',state.settings.floatingPlayer)}
-      <div class="setting-row"><div><b>Запоминать позицию</b><small>Продолжать с того же места после закрытия приложения</small></div><button class="switch ${state.settings.rememberPosition!==false?'on':''}" data-toggle="rememberPosition"><i></i></button></div></div>
+      ${toggle('rememberPosition','Запоминать позицию','Продолжать с того же места после закрытия приложения',state.settings.rememberPosition!==false)}
+      <div class="setting-row"><div><b>Восстановить просмотр</b><small>${state.progress.length?`${state.progress.length} историй в истории просмотра`:state.player.itemId?'Откроется последняя открытая серия':'История просмотра пока пуста'}</small></div><button class="secondary-btn small" data-resume-last ${state.player.itemId?'':'disabled'}>Продолжить</button></div></div>
       <div class="setting-group"><h3>Источники видео</h3>
       <div class="setting-row"><div><b>Регион доступности</b><small>TMDB показывает стриминг для выбранной страны</small></div><select data-setting="region">${['RU','BY','KZ','UA','US','GB','DE','FR','JP'].map(code=>`<option value="${code}" ${(state.settings.region||'RU')===code?'selected':''}>${code}</option>`).join('')}</select></div>
       <div class="setting-row"><div><b>YouTube Data API key</b><small>Нужен по правилам YouTube API для карточек видео</small></div><input class="source-credential" type="password" autocomplete="new-password" data-setting="youtubeApiKey" value="${esc(state.settings.youtubeApiKey||'')}" placeholder="Вставь API key"></div>
@@ -256,8 +263,19 @@ function settingsSectionBody() {
   };
   return `<div class="settings-layout"><nav class="settings-tabs" role="tablist">${tabs.map(([key,label])=>`<button role="tab" aria-selected="${tab===key}" class="${tab===key?'selected':''}" data-settings-tab="${key}">${icon(key==='general'?'settings':key==='playback'?'play':key==='notifications'?'bell':'bookmark',17)} ${label}</button>`).join('')}</nav><div class="settings-body" role="tabpanel">${groups[tab]||groups.general}</div></div>`;
 }
+function renderModal() {
+  const m=state.modal;
+  if (!m) return '';
+  if (m.type==='filters') {
+    const genreLabels={Action:'Экшен',Adventure:'Приключения',Comedy:'Комедия',Drama:'Драма',Fantasy:'Фэнтези',Horror:'Ужасы',Mystery:'Детектив',Romance:'Романтика','Sci-Fi':'Фантастика','Slice of Life':'Повседневность',Sports:'Спорт',Supernatural:'Сверхъестественное',Thriller:'Триллер',Psychological:'Психология',Mecha:'Меха',Music:'Музыка',Historical:'Историческое',School:'Школа',Magic:'Магия'};
+    const known=['Action','Adventure','Comedy','Drama','Fantasy','Horror','Mystery','Romance','Sci-Fi','Slice of Life','Sports','Supernatural','Thriller','Psychological','Mecha','Music','Historical','School','Magic'];
+    const genres=[...new Set([...known,...state.items.flatMap(item=>item.genres||[])])].sort((a,b)=>(genreLabels[a]||a).localeCompare(genreLabels[b]||b,'ru'));
+    const years=[...new Set([...state.items.map(item=>String(item.year)).filter(year=>/^\d{4}$/.test(year)),...Array.from({length:37},(_,i)=>String(new Date().getFullYear()-i))])].sort((a,b)=>Number(b)-Number(a));
+    return `<div class="modal-backdrop" data-dismiss><section class="modal catalog-filter-modal" role="dialog" aria-modal="true" aria-labelledby="filter-heading"><div class="modal-head"><div><div class="modal-overline">ТОЧНЫЙ ПОИСК ПО КАТАЛОГУ</div><h2 id="filter-heading">Фильтры</h2></div><button class="close-btn" data-close aria-label="Закрыть">${icon('close')}</button></div><p class="filter-modal-intro">Выбери жанр, год и рейтинг — название вводить не нужно.</p><div class="filter-fields"><label><span>Жанр</span><select id="catalog-genre"><option value="">Любой жанр</option>${genres.map(genre=>`<option value="${esc(genre)}" ${state.genreFilter===genre?'selected':''}>${esc(genreLabels[genre]||genre)}</option>`).join('')}</select></label><label><span>Год выпуска</span><select id="catalog-year"><option value="">Любой год</option>${years.map(year=>`<option value="${esc(year)}" ${state.yearFilter===year?'selected':''}>${esc(year)}</option>`).join('')}</select></label><label><span>Минимальный рейтинг</span><select id="catalog-rating">${[['0','Любой рейтинг'],['6','6+'],['7','7+'],['8','8+'],['9','9+']].map(([value,label])=>`<option value="${value}" ${String(state.minRating)===value?'selected':''}>${label}</option>`).join('')}</select></label></div><div class="filter-modal-note">Фильтрация применяется к уже загруженным карточкам. Нажми «Загрузить ещё», чтобы проверить следующие страницы.</div><div class="modal-footer"><button class="text-link" data-clear-catalog-filters>Сбросить фильтры</button><button class="primary-btn" data-apply-catalog-filters>Показать результаты</button></div></section></div>`;
   }
+  if (m.type==='settings') {
   if (m.type==='settings') return `<div class="modal-backdrop" data-dismiss><section class="modal settings-modal" role="dialog" aria-modal="true"><div class="modal-head"><div><div class="modal-overline">ПЕРСОНАЛИЗАЦИЯ</div><h2>Настройки</h2></div><button class="close-btn" data-close>${icon('close')}</button></div>${settingsSectionBody()}<div class="modal-footer"><button class="text-link" data-reset>Сбросить настройки</button><button class="primary-btn" data-close>Готово</button></div></section></div>`;
+  }
   if (m.type==='age') return `<div class="modal-backdrop"><section class="modal age-modal" role="dialog" aria-modal="true"><button class="close-btn age-close" data-close>${icon('close')}</button><div class="age-icon">18<span>+</span></div><div class="modal-overline">ПОДТВЕРЖДЕНИЕ ВОЗРАСТА</div><h2>Вам уже исполнилось 18 лет?</h2><p>Откроется только метаданный раздел AniList, помеченный как 18+. Видеофайлы и изображения для взрослых AniStream не загружает. Карточки останутся размытыми, если включена соответствующая настройка.</p><div class="age-actions"><button class="secondary-btn" data-close>Нет, вернуться</button><button class="primary-btn" data-confirm-age>Да, мне есть 18</button></div><small>Доступ можно в любой момент отключить в настройках.</small></section></div>`;
   if (m.type==='title') {
     const t=m.item; const backdrop=safeUrl(t.banner)||safeUrl(t.cover);
@@ -268,7 +286,7 @@ function settingsSectionBody() {
     const tmdbPending=!tmdb&&Boolean(t.tmdbId||t.malId||t.anilistId);
     const officialBlock=official.length?`<div class="watch-block"><div class="watch-block-head"><span class="modal-overline">ОФИЦИАЛЬНО ДОСТУПНО</span><small>${official.length} ${official.length===1?'источник':'источника'} · ${t.russianTitle?`RU · ${esc(t.russianTitle)}`:'официальные страницы'}</small></div><div class="watch-links">${official.map(link=>`<a class="watch-link" href="${esc(safeUrl(link.url))}" target="_blank" rel="noreferrer">${esc(link.name)}<small>${esc(link.origin)}${link.subs.length?` · ${link.subs.length} суб`:''}${link.dubs.length?` · ${link.dubs.length} дуб`:''}</small></a>`).join('')}</div></div>`:'';
     const nextEpisode=nextEpisodeLabel(t.nextEpisode);
-    return `<div class="modal-backdrop" data-dismiss><section class="modal detail-modal" role="dialog" aria-modal="true"><div class="detail-backdrop" ${backdrop?`style="--detail-image:url('${esc(backdrop)}')"`:''}><button class="close-btn" data-close>${icon('close')}</button></div><div class="detail-content"><div class="eyebrow">${esc(t.source)} <span class="eyebrow-line"></span> ${esc(t.year)}</div><h2>${esc(t.title)}</h2><div class="detail-meta"><span class="rating-pill">${icon('star',14)} ${esc(t.rating)}</span><span>${esc(t.type)}</span><i></i><span>${esc(countLabel(t))}</span><i></i><span>${esc((t.genres||[]).join(' · '))}</span></div><p>${esc(t.description)}</p>${nextEpisode?`<div class="next-episode">${icon('bell',14)} ${esc(nextEpisode)}</div>`:''}${(()=>{const entry=state.progress.find(item=>item.id===t.id);if(!entry||!entry.episode)return '';const total=t.totalEpisodes||0;const pct=total?Math.min(100,Math.round(entry.episode/total*100)):0;return `<div class="resume-block"><div class="resume-head"><span>${icon('play',12)} Вы остановились на серии ${entry.episode}${total?` из ${total}`:''}</span><small>${entry.lastPosition?`${Math.floor(entry.lastPosition/60)} мин просмотрено`:'продолжить'}</small></div><div class="resume-track"><span style="width:${pct||8}%"></span></div></div>`;})()}${officialBlock}${tmdbBlock}${tmdbPending?`<div class="tmdb-loading"><span class="loader"></span>Проверяем стриминг в регионе ${esc((state.settings.region||'RU').toUpperCase())}…</div>`:''}<div class="detail-actions"><button class="primary-btn" data-watch="${esc(t.id)}">${icon('play',17)} ${t.playable||t.anilibriaId?'Смотреть в приложении':'Найти и смотреть'}</button><button class="secondary-btn" data-save="${esc(t.id)}">${icon(state.saved.has(t.id)?'check':'plus',17)} ${state.saved.has(t.id)?'В списке':'В мой список'}</button><button class="secondary-btn" data-trailer="${esc(t.id)}">${icon('play',15)} Трейлер</button></div><div class="relation-block"><div class="relation-heading"><div><span class="modal-overline">СВЯЗИ ИЗ ANILIST</span><h3>Другие форматы и части истории</h3></div><a class="relation-note" target="_blank" rel="noreferrer" href="${esc(safeUrl(t.url))}">Карточка источника ↗</a></div>${related.length?`<div class="relation-cards">${related.map(r=>`<a class="relation-card" href="${esc(safeUrl(r.url))}" target="_blank" rel="noreferrer">${r.image?`<img class="relation-cover" src="${esc(safeUrl(r.image))}" alt="" loading="lazy">`:`<span class="relation-icon manga-icon">${icon('book',19)}</span>`}<span><small>${esc(r.relation)} · ${esc(r.kind)}</small><b>${esc(r.title)}</b></span>${icon('chevron',16)}</a>`).join('')}</div>`:`<p class="relation-note">AniList пока не сообщает связанные издания для этой карточки.</p>`}</div><div class="relation-block"><div class="relation-heading"><div><span class="modal-overline">ИСТОЧНИКИ ВОСПРОИЗВЕДЕНИЯ</span><h3>Попробовать найти плеер внутри AniStream</h3></div></div><p class="relation-note">Нажми «Где смотреть / читать»: AniStream проверит официальные записи Kitsu и попробует встроить страницу провайдера, если он разрешает воспроизведение в iframe.</p></div><div class="detail-status"><span class="live-dot"></span>Метаданные: ${esc(t.source)} · контент открывается у правообладателя</div></div></section></div>`;
+    return `<div class="modal-backdrop" data-dismiss><section class="modal detail-modal" role="dialog" aria-modal="true"><div class="detail-backdrop" ${backdrop?`style="--detail-image:url('${esc(backdrop)}')"`:''}><button class="close-btn" data-close>${icon('close')}</button></div><div class="detail-content"><div class="eyebrow">${esc(t.source)} <span class="eyebrow-line"></span> ${esc(t.year)}</div><h2>${esc(t.title)}</h2><div class="detail-meta"><span class="rating-pill">${icon('star',14)} ${esc(t.rating)}</span><span>${esc(t.type)}</span><i></i><span>${esc(countLabel(t))}</span><i></i><span>${esc((t.genres||[]).join(' · '))}</span></div><p>${esc(t.description)}</p>${nextEpisode?`<div class="next-episode">${icon('bell',14)} ${esc(nextEpisode)}</div>`:''}${(()=>{const entry=state.progress.find(item=>item.id===t.id);if(!entry||!entry.episode)return '';const total=t.totalEpisodes||0;const pct=total?Math.min(100,Math.round(entry.episode/total*100)):0;return `<div class="resume-block"><div class="resume-head"><span>${icon('play',12)} Вы остановились на серии ${entry.episode}${total?` из ${total}`:''}</span><small>${entry.lastPosition?`${Math.floor(entry.lastPosition/60)} мин просмотрено`:'продолжить'}</small></div><div class="resume-track"><span style="width:${pct||8}%"></span></div></div>`;})()}${officialBlock}${tmdbBlock}${tmdbPending?`<div class="tmdb-loading"><span class="loader"></span>Проверяем стриминг в регионе ${esc((state.settings.region||'RU').toUpperCase())}…</div>`:''}<div class="detail-actions"><button class="primary-btn" data-watch="${esc(t.id)}">${icon(t.mediaType==='MANGA'?'book':'play',17)} ${t.mediaType==='MANGA'?(t.readable===false?'Найти и читать':'Читать в приложении'):t.playable||t.anilibriaId?'Смотреть в приложении':'Найти и смотреть'}</button><button class="secondary-btn" data-save="${esc(t.id)}">${icon(state.saved.has(t.id)?'check':'plus',17)} ${state.saved.has(t.id)?'В списке':'В мой список'}</button><button class="secondary-btn" data-trailer="${esc(t.id)}">${icon('play',15)} Трейлер</button></div><div class="relation-block"><div class="relation-heading"><div><span class="modal-overline">СВЯЗИ ИЗ ANILIST</span><h3>Другие форматы и части истории</h3></div><a class="relation-note" target="_blank" rel="noreferrer" href="${esc(safeUrl(t.url))}">Карточка источника ↗</a></div>${related.length?`<div class="relation-cards">${related.map(r=>`<a class="relation-card" href="${esc(safeUrl(r.url))}" target="_blank" rel="noreferrer">${r.image?`<img class="relation-cover" src="${esc(safeUrl(r.image))}" alt="" loading="lazy">`:`<span class="relation-icon manga-icon">${icon('book',19)}</span>`}<span><small>${esc(r.relation)} · ${esc(r.kind)}</small><b>${esc(r.title)}</b></span>${icon('chevron',16)}</a>`).join('')}</div>`:`<p class="relation-note">AniList пока не сообщает связанные издания для этой карточки.</p>`}</div><div class="relation-block"><div class="relation-heading"><div><span class="modal-overline">ИСТОЧНИКИ ВОСПРОИЗВЕДЕНИЯ</span><h3>Попробовать найти плеер внутри AniStream</h3></div></div><p class="relation-note">Нажми «Где смотреть / читать»: AniStream проверит официальные записи Kitsu и попробует встроить страницу провайдера, если он разрешает воспроизведение в iframe.</p></div><div class="detail-status"><span class="live-dot"></span>Метаданные: ${esc(t.source)} · контент открывается у правообладателя</div></div></section></div>`;
   }
   if (m.type==='watch') {
     const t=m.item;
@@ -278,11 +296,12 @@ function settingsSectionBody() {
     const embedUrl=player.embedUrl||'';
     const episodes=t.episodeList||[];
     const currentEpisode=episodes[player.episodeIndex]||null;
-    const inApp=Boolean(episodes.length);
+    const isMangaCard=t.mediaType==='MANGA';
+    const inApp=Boolean(episodes.length)||isMangaCard;
     const title=t.russianTitle||t.title;
 
-    const controls = inApp?`<div class="episode-bar" role="listbox" aria-label="Серии">${episodes.map((episode,index)=>`<button class="episode-chip ${index===player.episodeIndex?'selected':''} ${episode.hls?'':'is-missing'}" data-episode-index="${index}" ${episode.hls?'':'disabled title="Для этой серии нет прямой ссылки"'}>${episode.number}${episode.quality?`<small>${esc(episode.quality)}</small>`:''}</button>`).join('')}</div>`:'';
-    const playerState = player.status==='loading'?'<div class="player-status"><span class="loader"></span>Загружаем серию…</div>':player.status==='error'?`<div class="provider-error">${esc(player.error)}</div>`:'';
+    const controls = isMangaCard?'':inApp?`<div class="episode-bar" role="listbox" aria-label="Серии">${episodes.map((episode,index)=>`<button class="episode-chip ${index===player.episodeIndex?'selected':''} ${episode.hls?'':'is-missing'}" data-episode-index="${index}" ${episode.hls?'':'disabled title="Для этой серии нет прямой ссылки"'}>${episode.number}${episode.quality?`<small>${esc(episode.quality)}</small>`:''}</button>`).join('')}</div>`:'';
+    const playerState = isMangaCard?'':player.status==='loading'?'<div class="player-status"><span class="loader"></span>Загружаем серию…</div>':player.status==='error'?`<div class="provider-error">${esc(player.error)}</div>`:'';
     const sourceLine = inApp?`<div class="player-source-line"><span class="live-dot"></span>Встроенный плеер · AniLibria${t.voice?.length?` · ${esc(t.voice.join(', '))}`:''}${currentEpisode?` · серия ${currentEpisode.number}`:''}</div>`:'';
 
     const fallback = (state.fallbackEpisodes||[]).filter(video=>video.videoEmbedUrl);
@@ -291,9 +310,11 @@ function settingsSectionBody() {
     const officialSection=plan.official.length?`<details class="watch-block collapsible" ${inApp?'':'open'}><summary><span class="modal-overline">ОФИЦИАЛЬНЫЕ СТРАНИЦЫ</span><small>${plan.official.length}</small></summary><div class="watch-links">${plan.official.map((link,index)=>`<div class="watch-link-row"><button class="watch-link" type="button" data-provider-play="${index}">${esc(link.name)}<small>${esc([link.subs.length?`субтитры: ${link.subs.join(', ')}`:'',link.dubs.length?`дубляж: ${link.dubs.join(', ')}`:''].filter(Boolean).join(' · ')||link.origin)}</small></button><a class="watch-open" href="${esc(safeUrl(link.url))}" target="_blank" rel="noreferrer" aria-label="Открыть ${esc(link.name)} в браузере">↗</a></div>`).join('')}</div></details>`:'';
     const platformSection=plan.search.length?`<details class="watch-block collapsible" open><summary><span class="modal-overline">НАЙТИ ВРУЧНУЮ</span><small>поиск по «${esc(title)}»</small></summary><div class="watch-links">${plan.search.map(link=>`<a class="watch-link subtle" href="${esc(safeUrl(link.url))}" target="_blank" rel="noreferrer">${esc(link.name)} ↗</a>`).join('')}</div></details>`:'';
 
-    return `<div class="modal-backdrop" data-dismiss><section class="modal player-modal" role="dialog" aria-modal="true"><div class="player-top"><span class="player-brand">${icon('play',16)} AniStream <i>·</i> ${esc(title)}</span><button class="close-btn" data-close>${icon('close')}</button></div>
+    const floating=Boolean(player.floating);
+    const floatingButton=isMangaCard?'':`<button class="text-link floating-btn" data-float>${floating?'Закрепить в окне':'Плавающий плеер (PiP)'}</button>`;
+    return `<div class="modal-backdrop ${floating?'is-floating':''}" data-dismiss><section class="modal player-modal ${floating?'player-floating':''}" role="dialog" aria-modal="true"><div class="player-top"><span class="player-brand">${icon('play',16)} AniStream <i>·</i> ${esc(title)}</span>${floatingButton}<button class="close-btn" data-close>${icon('close')}</button></div>
       ${isVideoResult?'':`${sourceLine}${controls}${playerState}`}
-      <div class="owned-player"><div id="player-stage" class="player-stage"></div><div id="media-embed" class="media-embed" ${(t.videoEmbedUrl||embedUrl)?'style="display:block"':''}>${(embedUrl||t.videoEmbedUrl)?`<iframe src="${esc(safeUrl(embedUrl||t.videoEmbedUrl))}" title="${esc(t.title)}" allow="autoplay; encrypted-media; picture-in-picture; fullscreen" allowfullscreen referrerpolicy="strict-origin-when-cross-origin"></iframe>`:''}</div>${inApp?'':`<div class="owned-player-empty ${(t.videoEmbedUrl||embedUrl)?'is-hidden':''}"><span>${icon('play',28)}</span><b>${isVideoResult?'Видео-карточка':'Плеер AniStream'}</b><small>${isVideoResult?'Открой карточку, чтобы воспроизвести видео внутри приложения':'Выбери серию выше, если она доступна, или открой источник'}</small></div>`}</div>
+      ${isMangaCard?'':`<div class="owned-player"><div id="player-stage" class="player-stage"></div><div id="media-embed" class="media-embed" ${(t.videoEmbedUrl||embedUrl)?'style="display:block"':''}>${(embedUrl||t.videoEmbedUrl)?`<iframe src="${esc(safeUrl(embedUrl||t.videoEmbedUrl))}" title="${esc(t.title)}" allow="autoplay; encrypted-media; picture-in-picture; fullscreen" allowfullscreen referrerpolicy="strict-origin-when-cross-origin"></iframe>`:''}</div>${inApp?'':`<div class="owned-player-empty ${(t.videoEmbedUrl||embedUrl)?'is-hidden':''}"><span>${icon('play',28)}</span><b>${isVideoResult?'Видео-карточка':'Плеер AniStream'}</b><small>${isVideoResult?'Открой карточку, чтобы воспроизвести видео внутри приложения':'Выбери серию выше, если она доступна, или открой источник'}</small></div>`}</div>`}
       ${fallbackSection}${officialSection}${platformSection}
       ${t.mediaType==='MANGA'?mangaReader(t):''}
       </section></div>`;
@@ -320,7 +341,16 @@ loadRustCore().catch(()=>{});
   }));
   document.querySelectorAll('[data-open]').forEach(el=>el.addEventListener('click',e=>{e.stopPropagation();const item=findItem(el.dataset.open);if(item){if(item.mediaType==='VIDEO'){state.modal={type:'watch',item};state.providerLinks=[];state.providerStatus='done';state.providerError='';state.providerEmbed=null;state.vkSearchOpen=false;saveProgressEntry(item.id);render();}else{state.modal={type:'title',item};state.providerLinks=[];render();loadProviderLinks(item);loadTmdbProviders(item);}}}));
   document.querySelectorAll('[data-save]').forEach(el=>el.addEventListener('click',e=>{e.stopPropagation();toggleSaved(el.dataset.save);}));
-  document.querySelectorAll('[data-watch]').forEach(el=>el.addEventListener('click',e=>{e.stopPropagation();const item=findItem(el.dataset.watch);if(item){const isVideo=item.mediaType==='VIDEO';const previous=state.progress.find(entry=>entry.id===item.id);state.modal={type:'watch',item};state.providerLinks=[];state.providerStatus=isVideo?'done':'loading';state.providerError='';state.providerEmbed=null;state.vkSearchOpen=false;state.player={itemId:item.id,episodeIndex:0,source:'',status:'idle',error:'',title:'',qualities:[]};state.fallbackEpisodes=[];state.playedItemId=item.id;saveProgressEntry(item.id);render();loadProviderLinks(item);loadTmdbProviders(item);
+  document.querySelectorAll('[data-watch]').forEach(el=>el.addEventListener('click',e=>{e.stopPropagation();const item=findItem(el.dataset.watch);if(item){
+    // Manga and light novels open the built-in reader, never the video player.
+    if(item.mediaType==='MANGA'){
+      state.modal={type:'watch',item};state.player={itemId:item.id,episodeIndex:0,source:'',status:'idle',error:'',title:'',qualities:[]};
+      state.reader={itemId:item.id,chapters:item.chapters||[],chapterIndex:findChapterIndex(item),pages:[],index:0,loading:!item.chapters?.length,error:'',title:item.title};
+      render();
+      if(item.chapters?.length)openMangaChapter(item,findChapterIndex(item));else loadMangaChapters(item);
+      return;
+    }
+    const isVideo=item.mediaType==='VIDEO';const previous=state.progress.find(entry=>entry.id===item.id);state.modal={type:'watch',item};state.providerLinks=[];state.providerStatus=isVideo?'done':'loading';state.providerError='';state.providerEmbed=null;state.vkSearchOpen=false;state.player={itemId:item.id,episodeIndex:0,source:'',status:'idle',error:'',title:'',qualities:[]};state.fallbackEpisodes=[];state.playedItemId=item.id;saveProgressEntry(item.id);render();loadProviderLinks(item);loadTmdbProviders(item);
     if(!isVideo){
       const startAt=previous?.lastPosition||0;
       if(item.anilibriaId){const index=Math.max(0,(previous?.episode||1)-1);startAnilibriaPlayback(item,{episodeIndex:index,startAt});}
@@ -401,8 +431,8 @@ loadRustCore().catch(()=>{});
   });
   document.querySelectorAll('[data-adult]').forEach(el=>el.addEventListener('click',()=>{if(state.adult){state.adult=false;localStorage.setItem(STORE.adult,'false');if(state.filter==='18+')state.filter='Все';state.modal=null;loadCatalog(true);}else{state.pendingFilter='18+';state.modal={type:'age'};render();}}));
   document.querySelector('[data-confirm-age]')?.addEventListener('click',()=>{state.adult=true;localStorage.setItem(STORE.adult,'true');state.filter=state.pendingFilter||'18+';state.sourceFilter='Все источники';state.page='catalog';state.modal=null;loadCatalog(true);});
-  document.querySelectorAll('[data-close]').forEach(el=>el.addEventListener('click',()=>{state.modal=null;stopPlayback();render();}));
-  document.querySelectorAll('[data-dismiss]').forEach(el=>el.addEventListener('click',e=>{if(e.target===el){state.modal=null;stopPlayback();render();}}));
+  document.querySelectorAll('[data-close]').forEach(el=>el.addEventListener('click',()=>{state.modal=null;if(!state.player.floating)stopPlayback();render();}));
+  document.querySelectorAll('[data-dismiss]').forEach(el=>el.addEventListener('click',e=>{if(e.target===el){state.modal=null;if(!state.player.floating)stopPlayback();render();}}));
   document.querySelectorAll('[data-toggle]').forEach(el=>el.addEventListener('click',()=>{const key=el.dataset.toggle;state.settings[key]=!state.settings[key];saveSettings();render();}));
   document.querySelectorAll('[data-setting]').forEach(el=>el.addEventListener('change',()=>{state.settings[el.dataset.setting]=el.value;saveSettings();if(el.dataset.setting==='theme')applyTheme();if(el.dataset.setting==='region'){state.tmdbProviders.clear();state.modal=null;loadTmdbFeed();}render();}));
   document.querySelector('[data-reset]')?.addEventListener('click',()=>{state.settings={autoplay:false,quality:'Авто',theme:'Тёмная',blur:true,notifications:true,youtubeApiKey:''};state.adult=false;localStorage.setItem(STORE.adult,'false');saveSettings();state.filter='Все';state.sourceFilter='Все источники';state.genreFilter='';state.yearFilter='';state.minRating='0';loadCatalog(true);});
@@ -418,19 +448,131 @@ loadRustCore().catch(()=>{});
   });
   document.querySelector('[data-reader-files]')?.addEventListener('change',loadLocalManga);
   if(state.modal?.type==='watch')bindPlayerProgress(state.modal.item);
-  document.querySelectorAll('[data-reader-step]').forEach(el=>el.addEventListener('click',()=>{
-    const total=state.reader.pages.length;
-    state.reader.index=Math.max(0,Math.min(total-1,state.reader.index+Number(el.dataset.readerStep)));
+  document.querySelectorAll('[data-reader-step]').forEach(el=>el.addEventListener('click',()=>stepReader(Number(el.dataset.readerStep))));
+  document.querySelectorAll('[data-reader-chapter]').forEach(el=>el.addEventListener('click',()=>{
+    const item=state.modal?.item;
+    if(!item||el.disabled)return;
+    openMangaChapter(item,Math.max(0,Number(el.dataset.readerChapter)||0));
+  }));
+  document.querySelectorAll('[data-reader-retry],[data-reader-reload]').forEach(el=>el.addEventListener('click',()=>{
+    const item=state.modal?.item;
+    if(!item)return;
+    if(el.dataset.readerReload||!item.chapters?.length)loadMangaChapters(item);
+    else openMangaChapter(item,state.reader.chapterIndex||0);
+  }));
+  const readerView=document.querySelector('[data-reader-view]');
+  readerView?.addEventListener('keydown',e=>{
+    if(e.key==='ArrowRight'){e.preventDefault();stepReader(state.settings.readerRtl?-1:1);}
+    if(e.key==='ArrowLeft'){e.preventDefault();stepReader(state.settings.readerRtl?1:-1);}
+  });
+  document.querySelector('[data-reader-scroll]')?.addEventListener('error',e=>{
+    const img=e.target;
+    if(!(img instanceof HTMLImageElement)||img.dataset.fallbackUsed)return;
+    // A mangadex.network node can be down; the same page exists on uploads.
+    const fallback=pageFallbackUrl({url:img.getAttribute('src')||''});
+    if(fallback&&fallback!==img.src){img.dataset.fallbackUsed='1';img.src=fallback;}
+  },true);
+  document.querySelectorAll('[data-float]').forEach(el=>el.addEventListener('click',async()=>{
+    if(!state.player.floating){await enterFloatingPlayer();if(!state.modal&&state.player.itemId){const item=findItem(state.player.itemId);if(item){state.modal={type:'watch',item};}}
+    } else {await leaveFloatingPlayer();}
+    if(!document.pictureInPictureElement){state.floatingFocused=true;}
     render();
   }));
+  document.querySelector('[data-resume-last]')?.addEventListener('click',()=>{
+    if(!state.player.itemId)return;
+    const item=findItem(state.player.itemId);
+    if(!item)return;
+    state.modal={type:'watch',item};render();
+    if(item.mediaType==='MANGA')openMangaChapter(item,findChapterIndex(item));
+    else if(item.episodeList?.length)playStream(item.episodeList[state.player.episodeIndex||0]?.hls,{title:item.title});
+  });
+  document.querySelectorAll('[data-float-close]').forEach(el=>el.addEventListener('click',()=>{stopPlayback();render();}));
   document.querySelectorAll('[data-info]').forEach(el=>el.addEventListener('click',e=>{e.preventDefault();state.modal={type:'info',key:el.dataset.info};render();}));
   const input=document.querySelector('#search');
   input?.addEventListener('input',e=>{state.query=e.target.value;state.page='catalog';state.filter='Все';state.searchPending=true;state.error='';render();clearTimeout(searchTimer);searchTimer=setTimeout(()=>loadCatalog(true),450);});
 }
+// ── Reader ────────────────────────────────────────────────────────────────────
+/** Opens a MangaDex chapter inside the built-in reader. */
+/** Moves the reader by one page and keeps the current page in view. */
+function stepReader(delta){
+  const total=state.reader.pages.length;
+  if(!total)return;
+  const next=Math.max(0,Math.min(total-1,(state.reader.index||0)+delta));
+  if(next===state.reader.index)return;
+  state.reader.index=next;
+  const view=document.querySelector('[data-reader-scroll]');
+  const image=view?.querySelector(`[data-reader-page="${next}"]`);
+  const current=view?.querySelector('[data-reader-page]:not([data-hidden])');
+  if(current&&current!==image)current.setAttribute('data-hidden','true');
+  if(image){image.removeAttribute('data-hidden');image.scrollIntoView?.({block:'start'});}
+  const counter=document.querySelector('.reader-page-count');
+  if(counter&&!counter.dataset.static)counter.textContent=`${next+1} / ${total}`;
+}
+async function openMangaChapter(item, chapterIndex=0) {
+  const chapter=(item.chapters||[])[chapterIndex];
+  if(!chapter){state.reader={...state.reader,error:'У этого тайтла нет глав с доступными страницами.'};render();return;}
+  state.reader={itemId:item.id,chapterIndex,chapter,chapters:item.chapters||[],pages:[],index:0,loading:true,error:'',title:item.title};
+  render();
+  try {
+    const result=await fetchChapterPages(chapter.id);
+    if(state.reader.itemId!==item.id||state.reader.chapterIndex!==chapterIndex)return;
+    if(!result.pages.length)throw new Error('MangaDex не вернул страницы для этой главы');
+    state.reader={...state.reader,pages:result.pages,baseUrl:result.baseUrl,loading:false,error:''};
+    saveProgressEntry(item.id,{episode:Number(chapter.number)||chapterIndex+1,chapter:chapter.number});
+  } catch(error) {
+    state.reader={...state.reader,pages:[],loading:false,error:`Не удалось открыть главу: ${error.message||'ошибка сети'}`};
+  }
+  render();
+}
+
+function readerPageUrl(page) { return safeUrl(page?.url) || pageFallbackUrl(page); }
+
+function mangaReaderView() {
+  const reader=state.reader;
+  const pages=reader.pages||[];
+  const page=pages[reader.index];
+  const chapters=reader.chapters||[];
+  const chapter=reader.chapter||null;
+  const hasPrev=reader.chapterIndex>0;
+  const hasNext=reader.chapterIndex<chapters.length-1;
+  const zoom=state.settings.readerZoom||'По высоте';
+  const rtl=Boolean(state.settings.readerRtl);
+  const progress=pages.length?`${reader.index+1} / ${pages.length}`:'';
+  if(reader.loading)return `<section class="manga-reader"><div class="reader-loading"><span class="loader"></span><b>Открываем главу ${esc(chapter?.number||'')}</b><small>MangaDex отдаёт страницы напрямую в читалку</small></div></section>`;
+  if(reader.error)return `<section class="manga-reader"><div class="reader-error"><b>${esc(reader.error)}</b><div class="reader-error-actions"><button class="secondary-btn small" data-reader-retry>Повторить</button>${hasNext?`<button class="secondary-btn small" data-reader-chapter="${reader.chapterIndex+1}">Следующая глава ${icon('chevron',14)}</button>`:''}</div></div></section>`;
+  if(!page)return '';
+  const src=readerPageUrl(page);
+  return `<section class="manga-reader ${rtl?'rtl':''}" data-reader-view tabindex="0">
+    <div class="reader-toolbar">
+      <button class="text-link" data-reader-chapter="${reader.chapterIndex-1}" ${hasPrev?'':'disabled'}>${icon('back',15)} Глава</button>
+      <span class="reader-heading">${esc(reader.title||'')}${chapter?.number?` · глава ${esc(chapter.number)}`:''}</span>
+      <button class="text-link" data-reader-chapter="${reader.chapterIndex+1}" ${hasNext?'':'disabled'}>Глава ${icon('chevron',15)}</button>
+    </div>
+    <div class="reader-scroll" data-reader-scroll>
+      ${pages.map((entry,index)=>`<img src="${esc(readerPageUrl(entry))}" data-reader-page="${index}" alt="Страница ${index+1}" loading="${index<3?'eager':'lazy'}" decoding="async" class="reader-img zoom-${zoom==='Оригинал'?'original':zoom==='По ширине'?'width':'height'}" ${index===reader.index?'':'data-hidden="true"'}/>`).join('')}
+    </div>
+    <div class="reader-controls">
+      <button class="secondary-btn small" data-reader-step="${rtl?1:-1}" ${(rtl?reader.index===pages.length-1:reader.index===0)?'disabled':''} aria-label="Предыдущая страница">${icon('back',16)}</button>
+      <span class="reader-page-count">${progress}${chapter?.group?` · ${esc(chapter.group)}`:''}${chapter?.language?` · ${esc(chapter.language.toUpperCase())}`:''}</span>
+      <button class="secondary-btn small" data-reader-step="${rtl?-1:1}" ${(rtl?reader.index===0:reader.index===pages.length-1)?'disabled':''} aria-label="Следующая страница">${icon('chevron',16)}</button>
+    </div>
+  </section>`;
+}
+
+/** Reader block for a manga/light novel card inside the "watch" modal. */
 function mangaReader(item) {
-  const active=state.reader.itemId===item.id?state.reader:{itemId:'',pages:[],index:0,loading:false,error:''};
-  const page=active.pages[active.index];
-  return `<section class="local-reader"><span class="modal-overline">ЛОКАЛЬНАЯ ЧИТАЛКА</span><h3>Свои страницы / CBZ-архив</h3><p>Открой изображения или CBZ/ZIP-файл, полученный законно. Страницы обрабатываются только на устройстве.</p><label class="secondary-btn small reader-pick">Выбрать страницы или архив<input type="file" accept="image/*,.cbz,.zip" multiple data-reader-files></label>${active.loading?'<div class="provider-loading"><span class="loader"></span>Открываем главы…</div>':''}${active.error?`<div class="provider-error">${esc(active.error)}</div>`:''}${page?`<div class="manga-reader-view"><button class="secondary-btn small" data-reader-step="-1" ${active.index===0?'disabled':''}>${icon('back',17)}</button><img src="${esc(page.url)}" alt="Страница ${active.index+1}"/><button class="secondary-btn small" data-reader-step="1" ${active.index===active.pages.length-1?'disabled':''}>${icon('chevron',17)}</button></div><div class="reader-page-count">Страница ${active.index+1} из ${active.pages.length} · ${esc(page.name)}</div>`:''}</section>`;
+  const reader=state.reader;
+  const chapters=item.chapters||[];
+  const local=`<section class="local-reader"><div class="reader-local-head"><span class="modal-overline">СВОИ ФАЙЛЫ</span><small>CBZ / ZIP / изображения · обрабатываются на устройстве</small></div><label class="secondary-btn small reader-pick">Выбрать файлы<input type="file" accept="image/*,.cbz,.zip" multiple data-reader-files></label></section>`;
+  if(!chapters.length){
+    const loading=reader.loading&&reader.itemId===item.id;
+    return `${loading?`<section class="manga-reader"><div class="reader-loading"><span class="loader"></span><b>Ищем главы в MangaDex…</b><small>Русский перевод в приоритете, затем английский</small></div></section>`:`<section class="manga-reader"><div class="reader-error"><b>${esc(reader.error||(item.readable?'Главы ещё загружаются':'У этого тайтла нет глав на русском или английском'))}</b>${reader.error?'<button class="secondary-btn small" data-reader-reload>Повторить</button>':''}</div></section>`}${local}`;
+  }
+  const currentIndex=reader.itemId===item.id?reader.chapterIndex:0;
+  return `${mangaReaderView()}
+    <section class="chapter-list"><div class="reader-chapter-head"><span class="modal-overline">ГЛАВЫ · MANGADEX</span><small>${chapters.length} ${chapters.length===1?'глава':'глав'} · нажми, чтобы читать внутри приложения</small></div>
+      <div class="chapter-grid">${chapters.map((chapter,index)=>`<button class="episode-chip chapter-chip ${index===currentIndex&&reader.itemId===item.id?'selected':''}" data-reader-chapter="${index}"><span>${esc(chapter.number)}</span><small>${chapter.pages} стр · ${esc(chapter.language.toUpperCase())}</small></button>`).join('')}</div>
+    </section>${local}`;
 }
 async function loadLocalManga(event) {
   const files=Array.from(event.target.files||[]);
@@ -540,9 +682,42 @@ function getPlayerVideo() {
 }
 let playerVideo=null;
 
+/**
+ * Floating player (picture-in-picture). The video element outlives the modal,
+ * so it can be handed to the OS: on Android it keeps playing while the user is
+ * in another app. WebViews without the API get the in-app floating window.
+ */
+async function enterFloatingPlayer(){
+  const video=getPlayerVideo();
+  if(!activeHls&&!video.currentSrc&&!video.getAttribute('src'))return false;
+  if(document.pictureInPictureElement){await document.exitPictureInPicture?.().catch(()=>{});return true;}
+  if(!document.pictureInPictureEnabled){showFloatingWindow();return true;}
+  try {
+    await video.requestPictureInPicture();
+    state.player={...state.player,floating:true};
+    return true;
+  } catch(error) {
+    showFloatingWindow();
+    return true;
+  }
+}
+function showFloatingWindow(){
+  state.player={...state.player,floating:true};
+  // Closing the modal must not stop playback in floating mode.
+  state.floatingFocused=false;
+  render();
+}
+async function leaveFloatingPlayer(){
+  if(document.pictureInPictureElement)await document.exitPictureInPicture?.().catch(()=>{});
+  state.player={...state.player,floating:false};
+  render();
+}
+
 /** Stops the persistent player: it outlives the modal, so it must be silenced. */
 function stopPlayback() {
   if(activeHls){activeHls.destroy();activeHls=null;}
+  if(document.pictureInPictureElement)document.exitPictureInPicture?.().catch(()=>{});
+  state.player={...state.player,floating:false};
   if(!playerVideo)return;
   playerVideo.pause();
   playerVideo.removeAttribute('src');
@@ -729,6 +904,40 @@ async function localizeItems(items,request){
   render();
 }
 
+const wantsManga=()=>state.page==='manga'||(state.page!=='saved'&&['Манга','Ранобэ'].includes(state.filter));
+async function loadMangaResults({query,page,signal,request}){
+  const result=await searchManga(query,{limit:24,offset:(page-1)*24,signal});
+  if(request!==state.requestId)return;
+  let items=result.items;
+  if(state.page==='manga'&&state.filter==='Ранобэ')items=items.filter(item=>item.type==='Ранобэ');
+  state.items=page===1?items:[...state.items,...items.filter(item=>!state.items.some(old=>old.id===item.id))];
+  state.pageNum=page;state.hasNext=result.hasNext;
+  state.sources=['MangaDex'];state.warning=query&&!items.length?'MangaDex не нашёл тайтл по этому запросу. Попробуйте английское название или автора.':'';
+  state.sourceHealth=[{name:'MangaDex',status:'ok',message:`Поиск по каталогу манги · ${result.total} тайтлов`}];
+  if(page===1){writeCatalogCache(state.items,localStorage);state.catalogCacheInfo=describeCatalogCache(localStorage);}
+}
+async function loadMangaChapters(item){
+  state.reader={...state.reader,itemId:item.id,loading:true,error:'',chapters:[],pages:[],index:0};
+  render();
+  try {
+    const full=await fetchMangaTitle(item.mangadexId);
+    if(!full)throw new Error('MangaDex не вернул тайтл');
+    const target=findItem(item.id);
+    if(target){target.chapters=full.chapters;target.episodeList=full.episodeList;target.readable=full.readable;if(!target.description||target.description.length<40)target.description=full.description;}
+    state.reader={...state.reader,chapters:full.chapters,loading:false,error:full.chapters.length?'':'У тайтла нет глав на русском или английском языке.'};
+    render();
+    if(full.chapters.length&&state.modal?.type==='watch'&&state.modal.item.id===item.id)await openMangaChapter(findItem(item.id),0);
+  } catch(error) {
+    state.reader={...state.reader,loading:false,error:`Не удалось получить главы: ${error.message||'ошибка сети'}`};
+    render();
+  }
+}
+function findChapterIndex(item){
+  const chapter=Number(state.progress.find(entry=>entry.id===item.id)?.chapter);
+  if(!Number.isFinite(chapter))return 0;
+  const index=(item.chapters||[]).findIndex(entry=>Number(entry.number)===chapter);
+  return index<0?0:index;
+}
 async function loadCatalog(reset=true) {
   if(state.page==='saved') { state.loading=false;render();return; }
   // Paint the previous session's grid before any network call: on a RU mobile
@@ -764,6 +973,9 @@ async function loadCatalog(reset=true) {
     try{vkAccessToken=await getVkAccessToken();state.vkConnected=isVkConnected();}
     catch(error){state.vkConnected=false;state.vkAuthStatus=error.message||'Авторизация VK истекла.';}
     const videoQuery=state.genreFilter?`${VIDEO_GENRE_TERMS[state.genreFilter]||state.genreFilter} аниме`:'';
+    // The manga shelf has its own source (MangaDex): metadata-only manga cards
+    // from AniList cannot be read, so they must not fill this page.
+    if(wantsManga()){await loadMangaResults({query:state.query.trim(),page,signal:controller.signal,request});return;}
     const result=await searchCatalog({query:state.query.trim(),filter:state.filter,adult:state.adult,page,signal:controller.signal,sourceFilter:state.sourceFilter,videoQuery,videoCredentials:{youtubeApiKey:state.settings.youtubeApiKey,vkAccessToken},refreshVkAccessToken});
     if(request!==state.requestId)return;
     state.items=reset?result.items:[...state.items,...result.items.filter(item=>!state.items.some(old=>old.id===item.id))];
@@ -800,16 +1012,39 @@ async function installLatestUpdate() {
 
 function keyShortcuts(e) {
   if((e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==='k'){e.preventDefault();document.querySelector('#search')?.focus();}
-  if(e.key==='Escape'&&state.modal){state.modal=null;stopPlayback();render();}
+  if(e.key==='Escape'&&state.modal){state.modal=null;if(!state.player.floating)stopPlayback();render();}
 }
 render();
 initializeVkAuth().then(connected=>{state.vkConnected=connected;if(state.modal?.type==='settings')render();}).catch(()=>{});
 loadCatalog(true);
 document.addEventListener('keydown',keyShortcuts);
 // Android hardware back button: close the active modal instead of exiting the app.
+// When the app goes to the background the floating player takes over, so a
+// series keeps playing while the user is in another app.
+CapacitorApp.addListener('appStateChange',({isActive})=>{
+  if(isActive)return;
+  const video=playerVideo;
+  if(!video)return;
+  const playing=Boolean(video.currentSrc||video.getAttribute('src'))&&!video.paused;
+  if(!playing||state.modal?.item?.mediaType==='MANGA')return;
+  if(state.settings.floatingPlayer===false)return;
+  if(document.pictureInPictureEnabled&&!document.pictureInPictureElement)video.requestPictureInPicture?.().catch(()=>{});
+  state.player={...state.player,floating:true,title:state.player.title||state.modal?.item?.title||''};
+}).catch(()=>{});
 CapacitorApp.addListener('backButton',()=>{
-  if(state.modal){state.modal=null;render();return;}
+  if(state.modal){state.modal=null;if(!state.player.floating)stopPlayback();render();return;}
   if(state.page!=='home'){state.page='home';render();return;}
   CapacitorApp.exitApp();
 }).catch(()=>{});
-if('serviceWorker' in navigator&&import.meta.env.PROD)window.addEventListener('load',()=>navigator.serviceWorker.register('/sw.js').catch(()=>{}));
+// The worker caches the shell (instant cold start) and manga pages. A new build
+// takes over on the next launch; the current session is never interrupted.
+if('serviceWorker' in navigator&&import.meta.env.PROD){
+  window.addEventListener('load',()=>navigator.serviceWorker.register('/sw.js').catch(()=>{}));
+  let reloadedForUpdate=false;
+  navigator.serviceWorker.addEventListener('controllerchange',()=>{
+    if(reloadedForUpdate)return;
+    reloadedForUpdate=true;
+    // A fresh worker claimed the page: one silent reload shows the new build.
+    if(document.visibilityState==='visible')window.location.reload();
+  });
+}
