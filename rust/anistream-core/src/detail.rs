@@ -354,6 +354,7 @@ mod tests {
     #[test]
     fn parses_a_real_release_into_a_full_card() {
         let json = dump(PAYLOAD);
+        std::println!("DETAIL_OUT<<{}>>", json);
         assert!(json.starts_with('{'));
         assert!(json.contains("\"anilibriaId\":9542"));
         assert!(json.contains("\"russianTitle\":\"Провожающая в последний путь Фрирен\""));

@@ -185,6 +185,7 @@ mod tests {
     #[test]
     fn builds_absolute_page_urls_and_mirrors() {
         let json = render(PAYLOAD, false);
+        std::println!("READER_OUT<<{}>>", json);
         assert!(json.contains("\"count\":3"));
         assert!(json.contains("\"url\":\"https://cmdxd98sb0x3yprd.mangadex.network/data/17be9c0b/1-a.png\""));
         assert!(json.contains("\"url\":\"https://cmdxd98sb0x3yprd.mangadex.network/data/17be9c0b/3-c.png\""));
