@@ -26,20 +26,26 @@ test('official links: Kitsu first, only https, no duplicates', () => {
   assert.deepEqual(plan.official[1].subs, []);
   assert.equal(plan.episodes.length, 1);
   assert.equal(plan.episodes[0].thumbnail, 'https://img.example/1.jpg');
-  assert.equal(plan.search[0].name, 'RuTube');
-  assert.ok(plan.search.some(link => link.name === 'AniLibria'));
+  assert.equal(plan.search[0].name, 'AniLibria');
+  assert.ok(plan.search.some(link => link.name === 'RuTube'));
+  // Manual search never leaves the app: no URLs on the entries at all.
+  assert.equal(plan.search.every(link => !link.url), true);
+  assert.equal(plan.search.find(link => link.name === 'RuTube').inApp, true);
+  assert.equal(plan.search.find(link => link.name === 'Crunchyroll').inApp, false);
 });
 
 test('manga items get reading platforms, not video platforms', () => {
   const names = platformSearches({ mediaType: 'MANGA' }, 'Berserk').map(link => link.name);
   assert.ok(names.includes('Remanga'));
   assert.ok(names.includes('MANGA Plus'));
+  assert.ok(names.includes('MangaDex'));
   assert.equal(names.includes('RuTube'), false);
 });
 
-test('search urls escape the title', () => {
-  const [first] = platformSearches({ mediaType: 'ANIME' }, 'K-On! & "live"');
-  assert.equal(first.url, 'https://rutube.ru/search/?query=K-On!%20%26%20%22live%22');
+test('manual search is in-app only, never a third-party URL', () => {
+  const entries = platformSearches({ mediaType: 'ANIME' }, 'K-On! & "live"');
+  assert.equal(entries.length, 6);
+  assert.equal(entries.some(entry => /^https?:/i.test(entry.url || '')), false);
   assert.deepEqual(platformSearches({ mediaType: 'ANIME' }, '   '), []);
 });
 
