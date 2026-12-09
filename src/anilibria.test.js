@@ -186,3 +186,19 @@ test('does not accept a search result that describes a different anime', async t
   assert.equal(isSameStory('Атака титанов', { russianTitle: 'Атака титанов' }), true);
   assert.equal(isSameStory('Блич', { russianTitle: 'Наруто' }), false);
 });
+
+test('an empty id with a title searches by name instead of requesting release 0', async (t) => {
+  const originalFetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = originalFetch; });
+  const requested = [];
+  globalThis.fetch = async url => {
+    requested.push(String(url));
+    if (String(url).includes('/app/search/releases')) {
+      return { ok: true, status: 200, json: async () => [{ id: 9542, name: { main: 'Фрирен' }, alias: 'frieren', episodes_total: 1, year: 2023 }] };
+    }
+    return { ok: true, status: 200, json: async () => ({ id: 9542, name: { main: 'Фрирен' }, episodes: [] }) };
+  };
+  const result = await fetchAnilibriaTitle('', { query: 'Фрирен' });
+  assert.equal(result.anilibriaId, 9542);
+  assert.equal(requested.some(url => /\/anime\/releases\/0(\D|$)/.test(url)), false, 'release 0 must never be requested');
+});

@@ -1489,6 +1489,8 @@ async function verifyPlayability(items){
     while(cursor<queue.length&&run===playabilityRun){
       const item=queue[cursor++];
       try {
+        // Query = undefined keeps the id branch; a defined query with an id
+        // would search by name and ignore the release we already know.
         const full=await fetchAnilibriaTitle(item.anilibriaId||undefined,{query:item.anilibriaId?undefined:(item.russianTitle||item.title)});
         if(run!==playabilityRun)return;
         if(full&&(full.episodeList||[]).some(episode=>episode?.hls)){
