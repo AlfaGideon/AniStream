@@ -473,3 +473,60 @@ select:focus,input:focus{border-color:var(--oui-blue);outline:none}
 /* A full-colour release is marked in the grid, so colour is visible before
    opening a title (the owner reads colour only). */
 .card-label.is-colored{background:linear-gradient(135deg,#2692ff,#1e6fd9);color:#fff}
+
+/* ============================================================================
+   Title page (full screen, trailer header)
+   ----------------------------------------------------------------------------
+   Replaces the small detail popup our owner rejected: a streaming-app title
+   screen with the trailer playing muted behind the artwork, a loudspeaker to
+   give it sound, and the play button, streaming links and relations laid out
+   on the page itself.
+   ========================================================================== */
+.title-page{position:fixed;inset:0;z-index:70;background:#07080c;overflow-y:auto;overflow-x:hidden;-webkit-overflow-scrolling:touch;color:#f4f5f8;animation:titleIn .18s ease}
+@keyframes titleIn{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+.title-hero{position:relative;min-height:clamp(320px,58vh,620px);display:flex;align-items:flex-end;overflow:hidden;isolation:isolate}
+.title-stage{position:absolute;inset:0;z-index:-2;overflow:hidden;background:#0a0c12}
+.title-stage.is-poster{background-image:var(--title-image,linear-gradient(135deg,#1b2440,#0a0d16));background-size:cover;background-position:center 32%}
+/* The trailer is rendered like a cinema backdrop: it fills the header even on a
+   narrow phone, so a 16:9 video does not shrink into a letterboxed strip. */
+.title-trailer{position:absolute;top:50%;left:50%;width:100%;height:100%;min-width:100%;min-height:100%;transform:translate(-50%,-50%);border:0;pointer-events:none}
+@media(min-aspect-ratio:16/9){.title-trailer{width:177.78vh;height:56.25vw;min-width:177.78vh;min-height:100vh}}
+@media(max-aspect-ratio:16/9){.title-trailer{width:100vw;height:56.25vw;min-height:100vh;min-width:100vw}}
+.title-veil{position:absolute;inset:0;z-index:-1;background:linear-gradient(0deg,#07080c 2%,rgba(7,8,12,.82) 34%,rgba(7,8,12,.32) 66%,rgba(7,8,12,.55) 100%)}
+.title-topbar{position:absolute;top:0;left:0;right:0;display:flex;align-items:center;justify-content:space-between;padding:calc(14px + env(safe-area-inset-top)) 16px 0;z-index:2}
+.title-round{width:44px;height:44px;display:grid;place-items:center;border:0;border-radius:50%;background:rgba(20,22,28,.66);color:#fff;backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px)}
+.title-round:active{transform:scale(.94)}
+.title-sound{width:44px;height:44px;display:grid;place-items:center;border:0;border-radius:50%;background:rgba(20,22,28,.66);color:#fff;backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);transition:background .18s ease,color .18s ease}
+.title-sound.on{background:rgba(38,146,255,.92);color:#fff}
+.title-hero-copy{position:relative;z-index:1;width:100%;max-width:1100px;margin:0 auto;padding:0 20px 26px}
+.title-kicker{display:block;font-size:12px;letter-spacing:.09em;text-transform:uppercase;color:#9fb6d8;margin-bottom:8px}
+.title-hero-copy h1{font-family:Manrope,system-ui,sans-serif;font-size:clamp(26px,6vw,44px);line-height:1.08;letter-spacing:-.03em;margin:0 0 6px;font-weight:800;text-wrap:balance;text-shadow:0 2px 22px rgba(0,0,0,.55)}
+.title-alt{font-size:13px;color:#a8adb9;margin:0 0 12px}
+.title-meta{display:flex;align-items:center;flex-wrap:wrap;gap:9px;font-size:13px;color:#cdd0d8;margin-bottom:14px}
+.title-meta>i{width:3px;height:3px;border-radius:50%;background:#6d7280}
+.title-rating{display:inline-flex;align-items:center;gap:5px;padding:5px 10px;border-radius:14px;background:rgba(255,255,255,.1);color:#ffd98a;font-weight:600}
+.title-actions{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+.title-play{height:50px;padding:0 24px;border-radius:25px;font-size:14px}
+.title-actions .secondary-btn{height:50px;padding:0 18px;border-radius:25px;font-size:13px}
+.title-resume{margin:12px 0 0;font-size:12px;color:#9aa3b4;display:flex;align-items:center;gap:7px}
+.title-body{max-width:1100px;margin:0 auto;padding:22px 20px calc(90px + env(safe-area-inset-bottom));display:grid;gap:22px}
+.title-block{background:rgba(255,255,255,.035);border:1px solid rgba(255,255,255,.06);border-radius:20px;padding:16px 18px}
+.title-block-head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:10px}
+.title-block-head small{color:#8b8f9c;font-size:11px}
+.title-description{margin:0;font-size:14px;line-height:1.72;color:#c6cad3}
+.title-relations{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:10px}
+.title-relations .relation-card{background:rgba(255,255,255,.04);border-radius:14px;padding:10px}
+.title-footnote{display:flex;align-items:center;gap:8px;font-size:11px;color:#7e8492;margin:0}
+.title-page .watch-links{display:flex;flex-wrap:wrap;gap:9px}
+.title-page .watch-link{border-radius:16px;padding:10px 14px;font-size:13px;background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.08);color:#eef0f5}
+.title-page .watch-link small{display:block;margin-top:2px;font-size:10px;color:#9096a4}
+.title-page .watch-link-row{display:flex;align-items:center;gap:8px}
+.title-page .watch-open{width:38px;height:38px;display:grid;place-items:center;border-radius:50%;background:rgba(255,255,255,.06);color:#cfd3dd;text-decoration:none}
+@media(max-width:560px){
+  .title-hero{min-height:clamp(300px,52vh,520px)}
+  .title-hero-copy{padding:0 16px 22px}
+  .title-body{padding:18px 14px calc(96px + env(safe-area-inset-bottom));gap:16px}
+  .title-block{border-radius:16px;padding:14px 15px}
+  .title-play,.title-actions .secondary-btn{height:46px;font-size:13px;padding:0 18px}
+  .title-description{font-size:13px}
+}
