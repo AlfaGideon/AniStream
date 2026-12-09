@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, execSync } from 'node:child_process';
-import { readFileSync, existsSync, rmSync, mkdtempSync } from 'node:fs';
+import { readFileSync, existsSync, rmSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { deriveSeed, deterministicRsa, certificateDer, fingerprint, looksLikePassphrase, normalisePassphrase } from './android-signing.mjs';
@@ -15,11 +15,14 @@ const hasOpenssl = (() => {
 
 function run(env) {
   const dir = mkdtempSync(join(tmpdir(), 'anistream-signing-test-'));
+  // GITHUB_ENV mirrors the runner: the ready flag and fingerprint must land in
+  // the environment of the following step, not only in the log.
+  writeFileSync(join(dir, 'github_env'), '');
   let stdout = '';
   let status = 0;
   try {
     stdout = execFileSync(process.execPath, [script], {
-      env: { PATH: process.env.PATH, SIGNING_KEYSTORE_PATH: join(dir, 'key.p12'), SIGNING_ENV_FILE: join(dir, 'signing.env'), ...env },
+      env: { PATH: process.env.PATH, SIGNING_KEYSTORE_PATH: join(dir, 'key.p12'), SIGNING_ENV_FILE: join(dir, 'signing.env'), GITHUB_ENV: join(dir, 'github_env'), ...env },
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'pipe'],
     });
@@ -29,9 +32,11 @@ function run(env) {
   }
   const keystore = join(dir, 'key.p12');
   const envFile = join(dir, 'signing.env');
+  const githubEnv = join(dir, 'github_env');
   const result = {
     stdout,
     status,
+    githubEnv: existsSync(githubEnv) ? readFileSync(githubEnv, 'utf8') : '',
     keystorePath: keystore,
     keystoreExists: existsSync(keystore),
     envFile: existsSync(envFile) ? readFileSync(envFile, 'utf8') : '',
@@ -90,6 +95,9 @@ test('script reports readiness, writes the env file and never logs passwords', (
     assert.match(result.envFile, /^ANISTREAM_KEY_ALIAS=anistream$/m);
     assert.match(result.envFile, /^ANISTREAM_KEYSTORE_TYPE=PKCS12$/m);
     assert.equal(result.keystoreExists, true);
+    // The next workflow step reads these from its environment.
+    assert.match(result.githubEnv, /^ANISTREAM_SIGNING_READY=true$/m);
+    assert.match(result.githubEnv, /^ANISTREAM_SIGNING_SHA256=([0-9A-F]{2}:){31}[0-9A-F]{2}$/m);
   } finally { cleanup(result); }
 });
 
@@ -117,6 +125,7 @@ test('a keystore bundle or a missing secret disables signing without breaking th
     assert.equal(none.status, 0);
     assert.match(none.stdout, /ANISTREAM_SIGNING_READY=false/);
     assert.equal(none.keystoreExists, false);
+    assert.match(none.githubEnv, /^ANISTREAM_SIGNING_READY=false$/m);
   } finally { cleanup(none); }
 });
 

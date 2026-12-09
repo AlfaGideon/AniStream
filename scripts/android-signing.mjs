@@ -25,7 +25,7 @@
 // Usage: ANISTREAM_SIGNING_KEY="swift-orbit-lantern-9-kiwi-mango" node scripts/android-signing.mjs
 
 import { createHash, createHmac, pbkdf2Sync } from 'node:crypto';
-import { mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { appendFileSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -294,15 +294,31 @@ export function writeKeystore(passphrase) {
   return fingerprint(certDer);
 }
 
+/**
+ * Prints a line and, inside GitHub Actions, also exports it to the next steps.
+ * Values here are never secret: a boolean, the fixed alias and the public
+ * certificate fingerprint.
+ */
+function announce(line) {
+  console.log(line);
+  const envFile = process.env.GITHUB_ENV;
+  if (!envFile) return;
+  try {
+    appendFileSync(envFile, `${line}\n`);
+  } catch {
+    // A missing GITHUB_ENV only means this is a local run.
+  }
+}
+
 function main() {
   const raw = String(process.env.ANISTREAM_SIGNING_KEY || '').trim();
   if (!raw) {
-    console.log('ANISTREAM_SIGNING_READY=false');
+    announce('ANISTREAM_SIGNING_READY=false');
     console.log('::warning::Signing key is not configured. Add ANISTREAM_SIGNING_KEY (a word passphrase) to enable in-place OTA updates.');
     process.exit(0);
   }
   if (!looksLikePassphrase(raw)) {
-    console.log('ANISTREAM_SIGNING_READY=false');
+    announce('ANISTREAM_SIGNING_READY=false');
     console.log('::error::ANISTREAM_SIGNING_KEY must be a word passphrase (5–6 words, e.g. swift-orbit-lantern-9-kiwi-mango). A base64 keystore bundle is no longer accepted.');
     process.exit(1);
   }
@@ -319,11 +335,15 @@ function main() {
         `ANISTREAM_KEYSTORE_PATH=${OUT_KEYSTORE}`,
       ].join('\n') + '\n', { mode: 0o600 });
     }
-    console.log('ANISTREAM_SIGNING_READY=true');
-    console.log(`ANISTREAM_SIGNING_ALIAS=${ALIAS}`);
-    console.log(`ANISTREAM_SIGNING_SHA256=${sha256}`);
+    // The ready flag and the fingerprint have to reach the following steps as
+    // real environment variables. Printing them alone was not enough: the APK
+    // step read an empty ANISTREAM_SIGNING_READY and silently built a debug
+    // signed APK even though the secret was configured correctly.
+    announce('ANISTREAM_SIGNING_READY=true');
+    announce(`ANISTREAM_SIGNING_ALIAS=${ALIAS}`);
+    announce(`ANISTREAM_SIGNING_SHA256=${sha256}`);
   } catch (error) {
-    console.log('ANISTREAM_SIGNING_READY=false');
+    announce('ANISTREAM_SIGNING_READY=false');
     console.log(`::error::Could not build the signing keystore: ${error.message}`);
     process.exit(1);
   }
