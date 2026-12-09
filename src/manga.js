@@ -47,10 +47,20 @@ export function fromMangaDex(entry) {
   const attributes = entry?.attributes || {};
   const cover = entry.relationships?.find(relation => relation.type === 'cover_art')?.attributes?.fileName;
   const author = entry.relationships?.find(relation => relation.type === 'author')?.attributes?.name;
+  // Both localised and original tag names, so colour ("Full Color") and shape
+  // ("Webtoon", "Novel") survive even when only the English tag exists.
+  const tagNames = (attributes.tags || [])
+    .flatMap(tag => [tag.attributes?.name?.ru, tag.attributes?.name?.en])
+    .filter(Boolean);
   const tags = (attributes.tags || []).map(tag => tag.attributes?.name?.ru || tag.attributes?.name?.en).filter(Boolean);
+  // Only the dedicated tags count: many releases are tagged "Full Color" while
+  // others just mention colour in the description.
+  // "Full Color" (no -ed) and "Official Colored" / "Fan Colored" both count.
+  const colored = tagNames.some(name => /^(full|official|fan)?[\s-]*colou?r(ed)?$/i.test(name.trim()));
+  const webtoon = tagNames.some(name => /webtoon|long\s*strip/i.test(name));
+  const isNovel = tagNames.some(name => /^novel$/i.test(name.trim()));
   const title = pickTitle(attributes.title);
   const languages = (attributes.availableTranslatedLanguages || []).filter(language => MANGA_LANGUAGES.includes(language));
-  const isNovel = (attributes.tags || []).some(tag => /novel/i.test(tag.attributes?.name?.en || ''));
   return {
     id: `mangadex-${entry.id}`,
     mangadexId: entry.id,
@@ -66,8 +76,15 @@ export function fromMangaDex(entry) {
     episodes: attributes.lastChapter ? `${attributes.lastChapter} глав` : '—',
     totalEpisodes: Number(attributes.lastChapter) || 0,
     genres: tags.slice(0, 6),
-    label: 'МАНГА · MANGADEX',
+    tags: tagNames,
+    colored,
+    webtoon,
+    label: colored ? 'ЦВЕТНАЯ · MANGADEX' : webtoon ? 'ВЕБТУН · MANGADEX' : isNovel ? 'РАНОБЭ · MANGADEX' : 'МАНГА · MANGADEX',
     cover: coverUrl(entry.id, cover),
+    coverFallbacks: cover ? [
+      `https://uploads.mangadex.org/covers/${entry.id}/${encodeURIComponent(cover)}`,
+      `https://uploads.mangadex.org/covers/${entry.id}/${encodeURIComponent(cover)}.512.jpg`,
+    ] : [],
     banner: '',
     description: (attributes.description?.ru || attributes.description?.en || '').replace(/\s+/g, ' ').trim()
       || `Манга доступна во встроенной читалке AniStream${author ? ` · автор ${author}` : ''}.`,
