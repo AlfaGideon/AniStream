@@ -1,6 +1,6 @@
 const note = (t, b) => console.log(`::notice title=${encodeURIComponent(t)}::${String(b).replace(/[\r\n]+/g, ' ').slice(0, 600)}`);
 const UA = 'AniStream/0.1 (+https://github.com/AlfaGideon/AniStream)';
-const mirrors = ['https://smotret-anime.app/api', 'https://anime365.ru/api', 'https://smotret-anime.online/api'];
+const mirrors = ['https://smotret-anime.app/api', 'https://anime365.ru/api'];
 for (const base of mirrors) {
   try {
     const r = await fetch(`${base}/series?query=фрирен&limit=1&fields[]=id&fields[]=title&fields[]=posterUrl`, { headers: { 'User-Agent': UA, Accept: 'application/json' } });
@@ -13,7 +13,7 @@ const get = async (path) => {
   const r = await fetch(base + path, { headers: { 'User-Agent': UA, Accept: 'application/json' } });
   return { status: r.status, json: await r.json().catch(() => null) };
 };
-const series = await get('/series?query=' + encodeURIComponent('Провожающая в последний путь Фрирен') + '&limit=1&fields[]=id&fields[]=title&fields[]=posterUrl&fields[]=numberOfEpisodes');
+const series = await get('/series?query=' + encodeURIComponent('Провожающая в последний путь Фрирен') + '&limit=1&fields[]=id&fields[]=title');
 note('series body', JSON.stringify(series.json).slice(0, 300));
 const id = series.json?.[0]?.id;
 if (id) {
