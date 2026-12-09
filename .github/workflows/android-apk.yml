@@ -60,6 +60,28 @@ jobs:
             echo "::add-mask::$(sed -n 's/^ANISTREAM_KEY_PASSWORD=//p' "$SIGNING_ENV_FILE")"
           fi
 
+      - name: Report the signing key
+        env:
+          ANISTREAM_SIGNING_KEY: ${{ secrets.ANISTREAM_SIGNING_KEY }}
+        run: |
+          {
+            echo "### Подпись APK"
+            echo ""
+            if [ "$ANISTREAM_SIGNING_READY" = "true" ]; then
+              echo "✅ Подпись включена: SHA-256 сертификата \`$ANISTREAM_SIGNING_SHA256\` (alias \`$ANISTREAM_KEY_ALIAS\`)."
+              echo ""
+              echo "Сертификат выводится из фразы, поэтому в следующей сборке отпечаток будет тем же — обновления ставятся поверх."
+            elif [ -n "$ANISTREAM_SIGNING_KEY" ]; then
+              echo "❌ Секрет \`ANISTREAM_SIGNING_KEY\` задан, но ключ не собран. Проверьте, что это парольная фраза из 5–6 слов (без \`|\` и переводов строк)."
+            else
+              echo "⚠️ Секрет \`ANISTREAM_SIGNING_KEY\` не задан — сборка подписана debug-ключом, OTA-обновления заблокированы."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ -n "$ANISTREAM_SIGNING_KEY" ] && [ "$ANISTREAM_SIGNING_READY" != "true" ]; then
+            echo "::error::ANISTREAM_SIGNING_KEY is set but the keystore could not be derived."
+            exit 1
+          fi
+
       - name: Test and build web app
         run: |
           npm ci
@@ -78,6 +100,26 @@ jobs:
             args+=("-PsigningStoreFile=${ANISTREAM_KEYSTORE_PATH:-android/app/anistream-signing.p12}" "-PsigningStoreType=${ANISTREAM_KEYSTORE_TYPE:-PKCS12}" "-PsigningStorePassword=${ANISTREAM_KEYSTORE_PASSWORD}" "-PsigningKeyAlias=${ANISTREAM_KEY_ALIAS}" "-PsigningKeyPassword=${ANISTREAM_KEY_PASSWORD}")
           fi
           ./gradlew assembleDebug --no-daemon "${args[@]}"
+
+      - name: Verify the APK signature
+        run: |
+          APK=android/app/build/outputs/apk/debug/app-debug.apk
+          APKSIGNER=$(ls "$ANDROID_HOME"/build-tools/*/apksigner 2>/dev/null | tail -1)
+          if [ -z "$APKSIGNER" ]; then
+            echo "::warning::apksigner is missing; the signature was not verified."
+            exit 0
+          fi
+          "$APKSIGNER" verify --print-certs "$APK" | tee apk-certs.txt
+          if [ "$ANISTREAM_SIGNING_READY" = "true" ]; then
+            EXPECTED=$(printf '%s' "$ANISTREAM_SIGNING_SHA256" | tr -d ':' | tr 'A-F' 'a-f')
+            if ! grep -qi "certificate SHA-256 digest: $EXPECTED" apk-certs.txt; then
+              echo "::error::The APK is not signed with the certificate derived from ANISTREAM_SIGNING_KEY."
+              exit 1
+            fi
+            echo "APK is signed with $ANISTREAM_SIGNING_SHA256"
+          elif grep -qi "CN=Android Debug" apk-certs.txt; then
+            echo "::warning::The APK is signed with the Android debug key, so in-place updates stay disabled."
+          fi
 
       - name: Publish APK and update manifest as a GitHub Release
         env:
@@ -106,6 +148,9 @@ jobs:
             if [ "${ANISTREAM_SIGNING_READY}" != "true" ]; then
               echo ""
               echo "> Сборка подписана debug-ключом: установка поверх другой сборки может потребовать удаления приложения."
+            else
+              echo ""
+              echo "Подпись: постоянный сертификат AniStream, SHA-256 \`${ANISTREAM_SIGNING_SHA256}\` — обновления ставятся поверх."
             fi
           } > release-notes.md
           gh release create "v${APP_VERSION_NAME}" \
