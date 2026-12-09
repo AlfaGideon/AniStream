@@ -87,15 +87,39 @@ export function fromMangaDex(entry) {
   };
 }
 
+/**
+ * Every genre/tag MangaDex knows, grouped the way the source groups them.
+ * Read from the API rather than hard-coded, so the filter sheet can never offer
+ * a category that does not exist.
+ */
+export async function fetchMangaTags({ signal } = {}) {
+  return cached('tags:all', async () => {
+    const payload = await api('/manga/tag', { signal });
+    return (payload?.data || [])
+      .map(entry => ({
+        id: entry.id,
+        name: entry.attributes?.name?.en || entry.attributes?.name?.ru || '',
+        group: entry.attributes?.group || 'genre',
+        label: entry.attributes?.name?.ru || entry.attributes?.name?.en || '',
+      }))
+      .filter(tag => tag.id && tag.name);
+  }, 24 * 60 * 60 * 1000);
+}
+
 /** Searches the catalogue; an empty query returns the popular feed. */
-export async function searchManga(query = '', { limit = 18, signal, offset = 0 } = {}) {
+export async function searchManga(query = '', { limit = 18, signal, offset = 0, tagIds = [], tagMode = 'AND', contentRating = null } = {}) {
   const trimmed = String(query || '').trim();
-  return cached(`search:${trimmed.toLowerCase()}:${limit}:${offset}`, async () => {
+  const tags = [...new Set(tagIds)].filter(Boolean).sort();
+  return cached(`search:${trimmed.toLowerCase()}:${limit}:${offset}:${tags.join(',')}:${tagMode}:${contentRating?.join('+') || 'default'}`, async () => {
     const params = new URLSearchParams();
     params.set('limit', String(limit));
     params.set('offset', String(offset));
     ['cover_art', 'author'].forEach(value => params.append('includes[]', value));
-    ['safe', 'suggestive', 'erotica'].forEach(value => params.append('contentRating[]', value));
+    (contentRating || ['safe', 'suggestive', 'erotica']).forEach(value => params.append('contentRating[]', value));
+    if (tags.length) {
+      tags.forEach(tag => params.append('includedTags[]', tag));
+      params.set('includedTagsMode', tagMode);
+    }
     params.append('availableTranslatedLanguage[]', 'ru');
     if (trimmed) {
       params.set('title', trimmed);

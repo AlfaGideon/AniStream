@@ -10,7 +10,8 @@ import { fetchAnilibriaTitle, findAnilibriaMatches, rankMatches, isSameStory } f
 import { findRutubeEpisodes } from './catalog.js';
 import { offlineShelf } from './offline-shelf.js';
 import { readCatalogCache, writeCatalogCache, describeCatalogCache, clearCatalogCache } from './catalog-cache.js';
-import { searchManga, fetchMangaTitle, fetchChapterPages, pageFallbackUrl } from './manga.js';
+import { searchManga, fetchMangaTitle, fetchChapterPages, pageFallbackUrl, fetchMangaTags } from './manga.js';
+import { TAG_GROUP_LABELS, tagLabel, COLOR_OPTIONS, FORMAT_OPTIONS, mangaFiltersActive, mangaFilterSummary, applyLocalMangaFilters, colorTagIds } from './manga-filters.js';
 import { resolvePageImage, releasePageImages } from './page-images.js';
 import { loadRustCore, filterCards } from './rust-core.js';
 import { connectVk, disconnectVk, getVkAccessToken, refreshVkAccessToken, initializeVkAuth, isVkConnected } from './vk-auth.js';
@@ -23,6 +24,7 @@ const state = {
   providerLinks: [], providerStatus: 'idle', player: { itemId: '', episodeIndex: 0, source: '', status: 'idle', error: '', title: '', qualities: [] }, fallbackEpisodes: [], providerError: '', providerEmbed: null, vkSearchOpen: false, vkConnected: false, vkAuthStatus: '', updateCheck: null, russianTitles: new Map(), progress: [], tmdb: { region: 'RU', items: [], available: false, loading: false, generatedAt: '' }, tmdbProviders: new Map(),
   reader: { itemId: '', pages: [], index: 0, loading: false, error: '' },
   settings: { autoplay: false, quality: 'Авто', theme: 'Тёмная', blur: true, notifications: true, youtubeApiKey: '', region: 'RU', playableOnly: true, cacheFirst: true, floatingPlayer: true, rememberPosition: true, readerRtl: false, readerZoom: 'По ширине' }, settingsTab: 'general', catalogCacheInfo: '', readerPanels: null, readerTheme: 'dark',
+  mangaGenres: [], mangaColor: '', mangaFormat: '', mangaTags: [], mangaTagsState: 'idle', mangaTagQuery: '',
 };
 const app = document.querySelector('#app');
 const STORE = { saved: 'anistream-saved-v2', adult: 'anistream-adult-enabled', settings: 'anistream-settings-v2' };
@@ -151,8 +153,12 @@ function toolbar() {
   const title = state.query ? 'Результаты поиска' : state.page==='saved'?'Мой список':state.page==='manga'?'Манга и ранобэ':state.page==='home'?'Популярное сейчас':'Каталог';
   const filters = ['Все','Аниме','Манга','Ранобэ','Видео',...(state.adult?['18+']:[])];
   const sources=[['Все источники','Все источники'],['Каталоги','Каталоги'],['AniList','AniList'],['Jikan','Jikan'],['Kitsu','Kitsu'],['VK Видео','VK Видео'],['YouTube','YouTube'],['RuTube','RuTube'],['Яндекс Видео','Яндекс Видео'],['Kodik','Kodik'],['Amediateka','Amediateka'],['CDN-плеер','CDN-плеер']];
-  const applied=Boolean(state.genreFilter||state.yearFilter||Number(state.minRating)>0);
-  return `<div class="catalog-toolbar"><div><h1>${title}</h1>${state.query?`<p>Поиск «${esc(state.query)}» · данные из подключённых каталогов</p>`:`<p>${state.page==='saved'?'Сохранённые карточки':state.loading?'Подключаем каталоги…':`${visibleItems().length} карточек · ${esc(state.sources.join(' + ')||'AniList')}`}</p>`}</div><button class="filter-btn ${applied?'has-filters':''}" data-filter-toggle aria-haspopup="dialog" aria-expanded="${state.modal?.type==='filters'}">${icon('sliders',17)} Фильтры${applied?' · '+[state.genreFilter,state.yearFilter,Number(state.minRating)>0?`★ ${state.minRating}+`:null].filter(Boolean).length:''}</button></div>
+  const mangaMode=state.page==='manga'||['Манга','Ранобэ'].includes(state.filter);
+  const mangaApplied=mangaMode&&mangaFiltersActive(state);
+  const applied=Boolean(state.genreFilter||state.yearFilter||Number(state.minRating)>0)||mangaApplied;
+  const filterSummary=mangaApplied?mangaFilterSummary(state,state.mangaTags):'';
+  const filterButton=`<button class="filter-btn ${applied?'has-filters':''}" ${mangaMode?'data-manga-filters':'data-filter-toggle'} aria-haspopup="dialog" aria-expanded="${state.modal?.type==='filters'||state.modal?.type==='manga-filters'}">${icon('sliders',17)} Фильтры${applied?` · ${filterSummary?esc(filterSummary):[state.genreFilter,state.yearFilter,Number(state.minRating)>0?`★ ${state.minRating}+`:null].filter(Boolean).length}`:''}</button>`;
+  return `<div class="catalog-toolbar"><div><h1>${title}</h1>${state.query?`<p>Поиск «${esc(state.query)}» · данные из подключённых каталогов</p>`:`<p>${state.page==='saved'?'Сохранённые карточки':state.loading?'Подключаем каталоги…':`${visibleItems().length} карточек · ${esc(state.sources.join(' + ')||'AniList')}`}</p>`}</div>${filterButton}</div>
     <div class="filter-chips" role="tablist" aria-label="Тип контента">${filters.map(f=>`<button class="chip ${state.filter===f?'selected':''}" data-filter="${f}" role="tab" aria-selected="${state.filter===f}">${f==='18+'?'18+ · Только для взрослых':f}</button>`).join('')}<span class="chip-divider"></span><button class="chip chip-quiet" data-settings>${icon('settings',15)} Настройки</button></div>
     ${state.page!=='saved'?`<div class="source-tabs" role="tablist" aria-label="Источники каталога">${sources.map(([label,value])=>{const disabled=['Яндекс Видео','Kodik','Amediateka','CDN-плеер'].includes(value);const unavailableLabel=value==='Яндекс Видео'?'нет API':'только плеер';return `<button class="source-tab ${state.sourceFilter===value?'selected':''} ${disabled?'unavailable':''}" data-source-filter="${esc(value)}" ${disabled?'disabled title="Поиск этого источника пока не интегрирован"':''} role="tab" aria-selected="${state.sourceFilter===value}">${esc(label)}${disabled?`<small>${unavailableLabel}</small>`:''}</button>`;}).join('')}<span class="source-tab-note">RuTube, VK и YouTube ищутся автоматически; AniList и Shikimori дают официальные ссылки и русские названия.</span></div>`:''}`;
 }
@@ -281,10 +287,55 @@ function settingsSectionBody() {
   };
   return `<div class="settings-layout"><nav class="settings-tabs" role="tablist">${tabs.map(([key,label])=>`<button role="tab" aria-selected="${tab===key}" class="${tab===key?'selected':''}" data-settings-tab="${key}">${icon(key==='general'?'settings':key==='playback'?'play':key==='notifications'?'bell':'bookmark',17)} ${label}</button>`).join('')}</nav><div class="settings-body" role="tabpanel">${groups[tab]||groups.general}</div></div>`;
 }
+/**
+ * Filter sheet for manga and light novels.
+ *
+ * One sheet, three sections: every genre and sub-genre the source reports
+ * (grouped exactly as MangaDex groups them), the colour variant the owner asked
+ * for, and the format. Selection is multi-choice; genres run on the server,
+ * colour/format are tag-based and applied to each returned page.
+ */
+function mangaFilterSheet(){
+  const selected=new Set(state.mangaGenres);
+  const query=state.mangaTagQuery.trim().toLowerCase();
+  const tags=state.mangaTags||[];
+  const groups=new Map();
+  for(const tag of tags){
+    if(query&&!`${tag.label} ${tag.name}`.toLowerCase().includes(query))continue;
+    const key=tag.group||'genre';
+    if(!groups.has(key))groups.set(key,[]);
+    groups.get(key).push(tag);
+  }
+  const order=['genre','theme','format','content'];
+  const sortedKeys=[...groups.keys()].sort((a,b)=>{
+    const ia=order.indexOf(a),ib=order.indexOf(b);
+    return (ia<0?99:ia)-(ib<0?99:ib);
+  });
+  const tagsHtml=state.mangaTagsState!=='done'
+    ? `<div class="filter-loading"><span class="loader"></span>Загружаем список жанров из MangaDex…</div>`
+    : !tags.length
+      ? `<div class="filter-loading">Жанры не загрузились. Проверьте соединение и откройте фильтры снова.</div>`
+      : sortedKeys.map(key=>`<div class="filter-group"><b>${esc(TAG_GROUP_LABELS[key]||key)}</b><div class="filter-tag-grid">${groups.get(key).map(tag=>`<button class="filter-tag ${selected.has(tag.id)?'selected':''}" data-manga-tag="${esc(tag.id)}" aria-pressed="${selected.has(tag.id)}">${esc(tag.label)}</button>`).join('')}</div></div>`).join('')
+        || `<div class="filter-loading">Ничего не найдено по «${esc(state.mangaTagQuery)}».</div>`;
+  const selectedChips=[...selected].map(id=>tags.find(tag=>tag.id===id)).filter(Boolean);
+  const colorHtml=COLOR_OPTIONS.map(option=>`<button class="filter-segment ${state.mangaColor===option.value?'selected':''}" data-manga-color="${esc(option.value)}">${esc(option.label)}</button>`).join('');
+  const formatHtml=FORMAT_OPTIONS.map(option=>`<button class="filter-segment ${state.mangaFormat===option.value?'selected':''}" data-manga-format="${esc(option.value)}">${esc(option.label)}</button>`).join('');
+  return `<div class="modal-backdrop" data-dismiss><section class="modal manga-filter-modal" role="dialog" aria-modal="true" aria-labelledby="manga-filter-heading">
+    <div class="modal-head"><div><div class="modal-overline">КАТАЛОГ МАНГИ · MANGADEX</div><h2 id="manga-filter-heading">Жанры и поджанры</h2></div><button class="close-btn" data-close aria-label="Закрыть">${icon('close')}</button></div>
+    <label class="filter-search">${icon('search',16)}<input id="manga-tag-search" placeholder="Найти жанр или тему…" value="${esc(state.mangaTagQuery)}"><button class="clear-search ${state.mangaTagQuery?'visible':''}" data-clear-tag-search aria-label="Очистить">${icon('close',14)}</button></label>
+    ${selectedChips.length?`<div class="filter-selected">${selectedChips.map(tag=>`<button class="filter-chip selected" data-manga-tag="${esc(tag.id)}">${esc(tag.label)} ${icon('close',12)}</button>`).join('')}<button class="text-link" data-clear-manga-tags>Сбросить жанры</button></div>`:''}
+    <div class="filter-groups">${tagsHtml}</div>
+    <div class="filter-group"><b>Цвет</b><p class="filter-hint">Цветные и чёрно-белые релизы помечаются тегами источника.</p><div class="filter-segments">${colorHtml}</div></div>
+    <div class="filter-group"><b>Формат</b><p class="filter-hint">Манхва и вебтуны — длинные вертикальные полосы, ранобэ — текстовые издания.</p><div class="filter-segments">${formatHtml}</div></div>
+    <div class="modal-footer"><button class="text-link" data-clear-manga-filters>Сбросить всё</button><button class="primary-btn" data-apply-manga-filters>Показать ${selected.size?`${selected.size} жанр${selected.size===1?'':'а'} и фильтры`:'результаты'}</button></div>
+  </section></div>`;
+}
+
 function renderModal() {
   const m=state.modal;
   if (!m) return '';
   if (m.type==='reader') return readerScreen(m.item);
+  if (m.type==='manga-filters') return mangaFilterSheet();
   if (m.type==='filters') {
     const genreLabels={Action:'Экшен',Adventure:'Приключения',Comedy:'Комедия',Drama:'Драма',Fantasy:'Фэнтези',Horror:'Ужасы',Mystery:'Детектив',Romance:'Романтика','Sci-Fi':'Фантастика','Slice of Life':'Повседневность',Sports:'Спорт',Supernatural:'Сверхъестественное',Thriller:'Триллер',Psychological:'Психология',Mecha:'Меха',Music:'Музыка',Historical:'Историческое',School:'Школа',Magic:'Магия'};
     const known=['Action','Adventure','Comedy','Drama','Fantasy','Horror','Mystery','Romance','Sci-Fi','Slice of Life','Sports','Supernatural','Thriller','Psychological','Mecha','Music','Historical','School','Magic'];
@@ -449,6 +500,42 @@ loadRustCore().catch(()=>{});
   document.querySelector('[data-clear-catalog-filters]')?.addEventListener('click',()=>{
     state.genreFilter='';state.yearFilter='';state.minRating='0';state.modal=null;loadCatalog(true);
   });
+  document.querySelectorAll('[data-manga-filters]').forEach(el=>el.addEventListener('click',()=>{
+    state.page=state.page==='manga'?'manga':'catalog';
+    state.modal={type:'manga-filters'};
+    render();
+  }));
+  document.querySelectorAll('[data-manga-tag]').forEach(el=>el.addEventListener('click',()=>{
+    const id=el.dataset.mangaTag;
+    const set=new Set(state.mangaGenres);
+    if(set.has(id))set.delete(id);else set.add(id);
+    state.mangaGenres=[...set];
+    render();
+  }));
+  document.querySelector('[data-clear-manga-tags]')?.addEventListener('click',()=>{state.mangaGenres=[];render();});
+  document.querySelectorAll('[data-manga-color]').forEach(el=>el.addEventListener('click',()=>{
+    state.mangaColor=el.dataset.mangaColor||'';render();
+  }));
+  document.querySelectorAll('[data-manga-format]').forEach(el=>el.addEventListener('click',()=>{
+    state.mangaFormat=el.dataset.mangaFormat||'';render();
+  }));
+  document.querySelector('#manga-tag-search')?.addEventListener('input',event=>{
+    state.mangaTagQuery=event.target.value;
+    const cursor=event.target.selectionStart;
+    render();
+    const next=document.querySelector('#manga-tag-search');
+    if(next){next.focus();try{next.setSelectionRange(cursor,cursor);}catch{}}
+  });
+  document.querySelector('[data-clear-tag-search]')?.addEventListener('click',()=>{state.mangaTagQuery='';render();});
+  document.querySelector('[data-apply-manga-filters]')?.addEventListener('click',()=>{
+    state.modal=null;
+    if(state.page!=='manga'&&!['Манга','Ранобэ'].includes(state.filter))state.page='manga';
+    loadCatalog(true);
+  });
+  document.querySelector('[data-clear-manga-filters]')?.addEventListener('click',()=>{
+    state.mangaGenres=[];state.mangaColor='';state.mangaFormat='';state.mangaTagQuery='';
+    state.modal=null;loadCatalog(true);
+  });
   document.querySelectorAll('[data-adult]').forEach(el=>el.addEventListener('click',()=>{if(state.adult){state.adult=false;localStorage.setItem(STORE.adult,'false');if(state.filter==='18+')state.filter='Все';state.modal=null;loadCatalog(true);}else{state.pendingFilter='18+';state.modal={type:'age'};render();}}));
   document.querySelector('[data-confirm-age]')?.addEventListener('click',()=>{state.adult=true;localStorage.setItem(STORE.adult,'true');state.filter=state.pendingFilter||'18+';state.sourceFilter='Все источники';state.page='catalog';state.modal=null;loadCatalog(true);});
   document.querySelectorAll('[data-close]').forEach(el=>el.addEventListener('click',()=>{state.modal=null;state.readerPanels=null;if(!state.player.floating)stopPlayback();render();}));
@@ -589,6 +676,32 @@ function toggleReaderChrome(){
 const PAGE_WINDOW=6;
 let pageLoader={chapterId:'',done:new Set(),failed:new Set(),pending:new Set()};
 
+/**
+ * Locks a loaded page to the artwork's own height.
+ *
+ * Before this ran, every page reserved a guessed ratio, so a page shorter than
+ * the screen left a black band before the next one — the strip looked broken
+ * while scrolling. Once the real size is known the box is exactly as tall as
+ * the image and the pages form one continuous ribbon.
+ */
+function measurePage(figure,image){
+  if(!image.naturalWidth||!image.naturalHeight)return;
+  const apply=()=>{
+    const width=figure.clientWidth||image.clientWidth;
+    if(!width)return;
+    const height=Math.round(width*(image.naturalHeight/image.naturalWidth));
+    figure.style.setProperty('--page-h',`${height}px`);
+    figure.classList.add('page-measured');
+  };
+  apply();
+  // The box width changes with the reading mode (width / height / original).
+  if(typeof ResizeObserver==='function'){
+    if(figure.__pageObserver)figure.__pageObserver.disconnect();
+    figure.__pageObserver=new ResizeObserver(()=>apply());
+    figure.__pageObserver.observe(figure);
+  }
+}
+
 function attachPageImage(figure,url,mirror,index){
   if(figure.querySelector('img'))return;
   const image=new Image();
@@ -602,6 +715,7 @@ function attachPageImage(figure,url,mirror,index){
     if(image.naturalWidth&&image.naturalHeight){
       figure.style.setProperty('--page-ratio',(image.naturalHeight/image.naturalWidth).toFixed(4));
       figure.style.setProperty('--page-w',`${image.naturalWidth}px`);
+      measurePage(figure,image);
     }
     pageLoader.done.add(index);
     pageLoader.pending.delete(index);
@@ -1196,9 +1310,21 @@ async function verifyPlayability(items){
   }
 }
 async function loadMangaResults({query,page,signal,request}){
-  const result=await searchManga(query,{limit:24,offset:(page-1)*24,signal});
+  // The genre list is read once from the source; the sheet shows real categories.
+  if(state.mangaTagsState==='idle'){
+    state.mangaTagsState='loading';
+    fetchMangaTags({signal}).then(tags=>{
+      state.mangaTags=(tags||[]).map(tag=>({...tag,label:tagLabel(tag.name)}));
+      state.mangaTagsState='done';
+      if(state.modal?.type==='manga-filters')render();
+    }).catch(()=>{state.mangaTagsState='idle';});
+  }
+  // Genre choice runs on MangaDex itself (`includedTags`), so it applies to the
+  // whole catalogue rather than to the page already in memory.
+  const tagIds=[...state.mangaGenres,...colorTagIds(state.mangaTags,state.mangaColor)];
+  const result=await searchManga(query,{limit:24,offset:(page-1)*24,signal,tagIds,tagMode:'AND'});
   if(request!==state.requestId)return;
-  let items=result.items;
+  let items=applyLocalMangaFilters(result.items,state);
   if(state.page==='manga'&&state.filter==='Ранобэ')items=items.filter(item=>item.type==='Ранобэ');
   state.items=page===1?items:[...state.items,...items.filter(item=>!state.items.some(old=>old.id===item.id))];
   state.pageNum=page;state.hasNext=result.hasNext;

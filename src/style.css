@@ -388,8 +388,16 @@ select:focus,input:focus{border-color:var(--oui-blue);outline:none}
 /* Reader pages: a fixed-ratio placeholder first, the image on top of it once it
    arrives, so the strip always has its real height and scrolling works before
    a single byte of a 200-page chapter has downloaded. */
-.reader-screen .reader-page{position:relative;display:block;margin:0 auto;padding:0;background:#000;min-height:120px;aspect-ratio:1/var(--page-ratio,0.7)}
-.reader-screen .reader-page .reader-img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;margin:0;border-radius:0;opacity:0;transition:opacity .18s ease}
+/* The strip is a continuous ribbon: pages touch each other, no gaps, and each
+   page box takes exactly the height of the artwork so the next page starts
+   right where the previous one ends. `object-fit: cover` is deliberately not
+   used — the whole page must stay visible. */
+.reader-screen .reader-page{position:relative;display:block;margin:0 auto;padding:0;background:transparent;min-height:120px;overflow:hidden}
+.reader-screen .reader-page.page-measured{aspect-ratio:auto;height:var(--page-h,auto)}
+.reader-screen .reader-page:not(.page-measured){aspect-ratio:1/var(--page-ratio,0.7)}
+.reader-screen .reader-page .reader-img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;object-position:center top;margin:0;border-radius:0;background:transparent;opacity:0;transition:opacity .18s ease}
+.reader-screen .reader-page.page-measured .reader-img{position:static;height:var(--page-h,auto);width:100%;object-fit:contain;display:block}
+.reader-screen .reader-page.page-measured .reader-page-hint{display:none}
 .reader-screen .reader-page.page-ready .reader-img{opacity:1}
 .reader-screen .reader-page-hint{position:absolute;inset:0;display:grid;place-items:center;font-size:12px;color:#6c6c74;text-align:center;padding:0 24px;line-height:1.5}
 .reader-screen .reader-page.page-ready .reader-page-hint{display:none}
@@ -402,7 +410,37 @@ select:focus,input:focus{border-color:var(--oui-blue);outline:none}
 
 /* Reading width modes. The placeholder always knows the page ratio, so every
    mode lays out correctly before the image itself arrives. */
+/* Page width modes. Nothing here sets a viewport height: a page that is shorter
+   than the screen must be followed by the next page, not by empty canvas. */
 .reader-scroll.zoom-width .reader-page{width:100%}
-.reader-scroll.zoom-height .reader-page{width:auto;height:100vh;max-width:100%;margin:0 auto}
+.reader-scroll.zoom-height .reader-page{width:auto;max-width:100%;margin:0 auto}
 .reader-scroll.zoom-original .reader-page{width:min(100%,var(--page-w,900px))}
-@media(max-height:520px){.reader-scroll.zoom-height .reader-page{height:100vh}}
+.reader-scroll{display:flex;flex-direction:column;align-items:center;justify-content:flex-start}
+.reader-scroll .reader-end{width:100%;flex:none}
+
+/* ============================================================================
+   Manga filter sheet: genres, sub-genres, colour, format
+   ========================================================================== */
+.manga-filter-modal{width:min(620px,96vw);max-height:92vh;display:flex;flex-direction:column;padding:22px 22px 0}
+.manga-filter-modal .modal-head{margin-bottom:12px}
+.filter-search{display:flex;align-items:center;gap:9px;height:42px;padding:0 12px;border-radius:21px;background:#0e1626;border:1px solid rgba(255,255,255,.09);color:#8f909a;margin-bottom:12px;flex:none}
+.filter-search input{flex:1;min-width:0;border:0;outline:0;background:transparent;color:#f2f2f5;font-size:13px}
+.filter-search .clear-search{display:none;border:0;background:none;color:#9a9ba6}
+.filter-search .clear-search.visible{display:grid;place-items:center}
+.filter-selected{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:12px;flex:none}
+.filter-chip{display:inline-flex;align-items:center;gap:6px;border:1px solid rgba(255,255,255,.12);background:var(--oui-surface-alt,#252525);color:#e8e8ee;border-radius:16px;padding:7px 11px;font-size:12px}
+.filter-chip.selected{background:rgba(38,146,255,.16);border-color:rgba(38,146,255,.5);color:#d6ebff}
+.filter-groups{overflow:auto;flex:1;margin:0 -4px;padding:0 4px 4px;scrollbar-width:thin}
+.filter-group{margin-bottom:16px}
+.filter-group>b{display:block;font-size:12px;font-weight:700;letter-spacing:.02em;color:#f2f2f5;margin-bottom:8px}
+.filter-hint{margin:-4px 0 9px;font-size:11px;line-height:1.5;color:#8f909a}
+.filter-tag-grid{display:flex;flex-wrap:wrap;gap:7px}
+.filter-tag{border:1px solid rgba(255,255,255,.1);background:var(--oui-surface-alt,#252525);color:#dfe0e6;border-radius:14px;padding:8px 12px;font-size:12px;transition:transform .12s ease,background .16s ease,border-color .16s ease}
+.filter-tag:active{transform:scale(.96)}
+.filter-tag.selected{background:var(--oui-blue,#2692ff);border-color:transparent;color:#fff;font-weight:600}
+.filter-segments{display:flex;gap:8px;flex-wrap:wrap}
+.filter-segment{border:1px solid rgba(255,255,255,.1);background:var(--oui-surface-alt,#252525);color:#e2e3e9;border-radius:16px;padding:9px 14px;font-size:12px}
+.filter-segment.selected{background:var(--oui-blue,#2692ff);border-color:transparent;color:#fff;font-weight:600}
+.filter-loading{display:flex;align-items:center;gap:10px;justify-content:center;padding:26px 12px;color:#a3a4ae;font-size:12px;text-align:center;line-height:1.5}
+.manga-filter-modal .modal-footer{margin:6px -22px 0;padding:14px 22px calc(16px + env(safe-area-inset-bottom));border-top:1px solid rgba(255,255,255,.08);background:rgba(10,16,28,.92);position:sticky;bottom:0;display:flex;justify-content:space-between;gap:12px;flex:none}
+@media(max-width:760px){.manga-filter-modal{padding:18px 14px 0;width:min(100%,96vw)}.manga-filter-modal .modal-footer{margin:6px -14px 0;padding:12px 14px calc(14px + env(safe-area-inset-bottom))}.filter-tag{font-size:12px;padding:8px 11px}}
