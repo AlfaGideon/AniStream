@@ -35,8 +35,13 @@ jobs:
         env:
           ANISTREAM_SIGNING_KEY: ${{ secrets.ANISTREAM_SIGNING_KEY }}
           SIGNING_ENV_FILE: ${{ runner.temp }}/anistream-signing.env
+          SIGNING_VARS_FILE: ${{ runner.temp }}/signing-vars.env
+          GITHUB_ENV: ${{ runner.temp }}/signing-vars.env
         run: |
           node scripts/android-signing.mjs
+          if [ -f "${SIGNING_VARS_FILE}" ]; then
+            cat "${SIGNING_VARS_FILE}" >> "$GITHUB_ENV"
+          fi
           if [ -f "$SIGNING_ENV_FILE" ]; then
             cat "$SIGNING_ENV_FILE" >> "$GITHUB_ENV"
             echo "::add-mask::$(sed -n 's/^ANISTREAM_KEYSTORE_PASSWORD=//p' "$SIGNING_ENV_FILE")"
@@ -57,15 +62,16 @@ jobs:
             fi
             echo "✅ Секрет распознан: из фразы выведен постоянный ключ, APK будет подписан одним и тем же сертификатом — обновления устанавливаются поверх."
             echo ""
-            echo "SHA-256 сертификата: \`$ANISTREAM_SIGNING_SHA256\`"
-            echo "Этот отпечаток должен совпадать в каждой сборке; если он изменился, значит изменился секрет."
+            echo "Отпечаток сертификата не публикуется: он один и тот же во всех сборках и проверяется автоматически (шаг «Verify the APK signature»)."
+            echo ""
+            echo "Стойкость фразы: ≈${ANISTREAM_SIGNING_ENTROPY:-?} бит (порог 40, рекомендация 70). Если меньше 70 — стоит перейти на 6+ несвязанных случайных слов."
             echo ""
             echo "Alias: \`${ANISTREAM_KEY_ALIAS}\`"
             echo ""
             echo '```'
             keytool -list -v -keystore "${ANISTREAM_KEYSTORE_PATH:-android/app/anistream-signing.p12}" -storetype PKCS12 \
               -storepass "$ANISTREAM_KEYSTORE_PASSWORD" 2>/dev/null \
-              | grep -E "Alias name|Valid from|SHA256:|SHA-256:|Owner:|Signature algorithm" | head -12
+              | grep -E "Alias name|Valid from|Signature algorithm" | head -6
             echo '```'
             echo ""
             echo "Ключ выводится из фразы детерминированно, поэтому его можно восстановить из одного секрета — но саму фразу всё равно храните в надёжном месте." 

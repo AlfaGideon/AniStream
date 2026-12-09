@@ -52,6 +52,73 @@ export function looksLikePassphrase(value) {
   return /^[\p{L}\p{N}][\p{L}\p{N}\-_. ]*$/u.test(text);
 }
 
+const COMMON_WORDS = new Set([
+  'anime', 'anistream', 'android', 'apple', 'qwerty', 'qwertyui', 'password', 'parol', 'pass', 'secret',
+  'admin', 'root', 'love', 'loveyou', 'hello', 'privet', 'moscow', 'moskva', 'russia', 'sakura',
+  'naruto', 'goku', 'luffy', 'onepiece', 'bleach', 'tokyo', 'ghoul', 'attack', 'titan', 'demon',
+  'slayer', 'hero', 'academia', 'jujutsu', 'kaisen', 'frieren', 'chainsaw', 'man', 'spy', 'family',
+  'test', 'testtest', 'letmein', 'welcome', 'superman', 'batman', 'internet', 'computer', 'samsung',
+  'github', 'google', 'yandex', 'mail', 'telegram', 'vkvideo', 'rutube', 'anilibria', 'signing', 'keystore',
+]);
+
+/**
+ * Estimates how hard the passphrase would be to guess.
+ *
+ * The signing key is *derived* from the phrase, so whoever learns the phrase
+ * can rebuild the private key. "Five memorable words" is not enough on its own:
+ * a phrase made of dictionary words, years and keyboard patterns falls to a
+ * word-list attack in minutes. The estimate is deliberately conservative and
+ * only affects the decision to refuse, never the derived key bytes.
+ *
+ * @returns {{entropy:number, words:number, ok:boolean, problems:string[]}}
+ */
+export function passphraseStrength(raw) {
+  const normalised = normalisePassphrase(raw);
+  const words = normalised.split('-').filter(Boolean);
+  const problems = [];
+  const lower = normalised.toLowerCase();
+
+  // Count characters that actually add entropy: letters, digits and a few symbols.
+  const digits = (normalised.match(/\d/g) || []).length;
+  const separators = (normalised.match(/[-_.]/g) || []).length;
+  const letters = normalised.replace(/[^\p{L}]/gu, '').length;
+
+  let entropy = 0;
+  if (words.length >= 4) {
+    // Dictionary-word phrase: log2(vocabulary) per word is optimistic, use 11 bits
+    // (≈2000 common words) and subtract for predictable words.
+    const predictable = words.filter(word => COMMON_WORDS.has(word) || /^\d{1,4}$/.test(word)).length;
+    entropy = (words.length - predictable) * 11 + predictable * 3;
+  } else {
+    // Character-based estimate: ~4.7 bits/char for mixed lowercase+digits.
+    entropy = letters * 3.3 + digits * 3.3 + separators * 1;
+  }
+
+  // Penalties for structures an attacker tries first.
+  if (/^(?:\d{4}|\d{6}|\d{8})$/.test(normalised)) { entropy = 12; problems.push('только цифры'); }
+  if (/(.)\1{2,}/.test(normalised)) { entropy -= 8; problems.push('повторяющиеся символы'); }
+  if (/^(?:qwerty|asdf|zxcv|1234|abcdef)/.test(lower)) { entropy -= 10; problems.push('клавиатурная последовательность'); }
+  if (/(?:19|20)\d{2}(?:$|-)/.test(normalised)) { entropy -= 6; problems.push('год в конце'); }
+  if (predictableWords(words).length) { problems.push('предсказуемые слова (' + predictableWords(words).join(', ') + ')'); }
+  if (letters < 10) problems.push('меньше 10 букв');
+
+  // Two thresholds. Below 40 bits the phrase is a dictionary attack away from
+  // the private key, so the build refuses. Between 40 and 70 bits it still
+  // works (an existing secret must not break overnight) but the run warns.
+  const rounded = Math.max(0, Math.round(entropy));
+  return {
+    entropy: rounded,
+    words: words.length,
+    ok: rounded >= 40 && letters >= 8,
+    recommended: rounded >= 70,
+    problems: [...new Set(problems)],
+  };
+}
+
+function predictableWords(words) {
+  return words.filter(word => COMMON_WORDS.has(word) || /^\d{1,4}$/.test(word)).slice(0, 4);
+}
+
 /** 32-byte seed: PBKDF2-HMAC-SHA256 over the normalised passphrase. */
 export function deriveSeed(passphrase) {
   return pbkdf2Sync(normalisePassphrase(passphrase), SALT, ITERATIONS, 32, 'sha256');
@@ -332,6 +399,16 @@ function main() {
     announce('ANISTREAM_SIGNING_READY=false');
     console.log('::error::ANISTREAM_SIGNING_KEY must be a word passphrase (5–6 words, e.g. swift-orbit-lantern-9-kiwi-mango). A base64 keystore bundle is no longer accepted.');
     process.exit(1);
+  }
+  const strength = passphraseStrength(raw);
+  announce(`ANISTREAM_SIGNING_ENTROPY=${strength.entropy}`);
+  if (!strength.ok) {
+    announce('ANISTREAM_SIGNING_READY=false');
+    console.log(`::error::The signing passphrase is too weak to protect the key (≈${strength.entropy} bits, need 40). Problems: ${strength.problems.join('; ') || 'too short'}. Use 6+ unrelated random words, e.g. birch-cobalt-tundra-quartz-nomad-yarrow.`);
+    process.exit(1);
+  }
+  if (!strength.recommended) {
+    console.log(`::warning::Signing passphrase strength ≈${strength.entropy} bits. Anyone who learns this phrase can rebuild the signing key; 6+ unrelated words (≈70+ bits) are recommended.`);
   }
   const passphrase = normalisePassphrase(raw);
   try {
