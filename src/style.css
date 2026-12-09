@@ -384,3 +384,25 @@ select:focus,input:focus{border-color:var(--oui-blue);outline:none}
   .reader-top,.reader-bottom{padding-left:12px;padding-right:12px}
   .reader-round{width:42px;height:42px}
 }
+
+/* Reader pages: a fixed-ratio placeholder first, the image on top of it once it
+   arrives, so the strip always has its real height and scrolling works before
+   a single byte of a 200-page chapter has downloaded. */
+.reader-screen .reader-page{position:relative;display:block;margin:0 auto;padding:0;background:#000;min-height:120px;aspect-ratio:1/var(--page-ratio,0.7)}
+.reader-screen .reader-page .reader-img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;margin:0;border-radius:0;opacity:0;transition:opacity .18s ease}
+.reader-screen .reader-page.page-ready .reader-img{opacity:1}
+.reader-screen .reader-page-hint{position:absolute;inset:0;display:grid;place-items:center;font-size:12px;color:#6c6c74;text-align:center;padding:0 24px;line-height:1.5}
+.reader-screen .reader-page.page-ready .reader-page-hint{display:none}
+.reader-screen .reader-page.page-loading .reader-page-hint{color:#565660}
+.reader-screen .reader-page.page-failed{border:1px dashed rgba(240,19,70,.55);border-radius:14px;background:rgba(240,19,70,.06)}
+.reader-screen .reader-page.page-failed .reader-page-hint{color:#ff8b9c;font-size:12px}
+.reader-screen .reader-status{position:absolute;left:50%;top:calc(70px + env(safe-area-inset-top));transform:translateX(-50%);z-index:3;padding:7px 13px;border-radius:16px;background:rgba(28,28,30,.9);color:#cfcfd6;font-size:11px;white-space:nowrap;backdrop-filter:blur(10px);transition:opacity .2s ease}
+.reader-screen .reader-status[hidden]{display:none}
+.reader-screen.chrome-off .reader-status{opacity:0}
+
+/* Reading width modes. The placeholder always knows the page ratio, so every
+   mode lays out correctly before the image itself arrives. */
+.reader-scroll.zoom-width .reader-page{width:100%}
+.reader-scroll.zoom-height .reader-page{width:auto;height:100vh;max-width:100%;margin:0 auto}
+.reader-scroll.zoom-original .reader-page{width:min(100%,var(--page-w,900px))}
+@media(max-height:520px){.reader-scroll.zoom-height .reader-page{height:100vh}}
