@@ -38,7 +38,7 @@ test('manga items get reading platforms, not video platforms', () => {
   const names = platformSearches({ mediaType: 'MANGA' }, 'Berserk').map(link => link.name);
   assert.ok(names.includes('Remanga'));
   assert.ok(names.includes('MANGA Plus'));
-  assert.ok(names.includes('MangaDex'));
+  assert.ok(names.includes('Remanga'));
   assert.equal(names.includes('RuTube'), false);
 });
 

@@ -10,7 +10,7 @@ import { fetchAnilibriaTitle, findAnilibriaMatches, rankMatches, isSameStory } f
 import { findRutubeEpisodes } from './catalog.js';
 import { offlineShelf } from './offline-shelf.js';
 import { readCatalogCache, writeCatalogCache, describeCatalogCache, clearCatalogCache } from './catalog-cache.js';
-import { searchManga, fetchMangaTitle, fetchChapterPages, pageFallbackUrl, fetchMangaTags } from './manga.js';
+import { searchManga, fetchMangaTitle, fetchChapterPages, pageFallbackUrl, fetchMangaTags, IMAGE_REFERER, MANGA_UA } from './remanga.js';
 import { TAG_GROUP_LABELS, tagLabel, COLOR_OPTIONS, FORMAT_OPTIONS, mangaFiltersActive, mangaFilterSummary, applyLocalMangaFilters, colorTagIds } from './manga-filters.js';
 import { resolvePageImage, releasePageImages } from './page-images.js';
 import { loadRustCore, filterCards } from './rust-core.js';
@@ -305,7 +305,7 @@ function settingsSectionBody() {
  * Filter sheet for manga and light novels.
  *
  * One sheet, three sections: every genre and sub-genre the source reports
- * (grouped exactly as MangaDex groups them), the colour variant the owner asked
+ * (grouped exactly as Remanga groups them), the colour variant the owner asked
  * for, and the format. Selection is multi-choice; genres run on the server,
  * colour/format are tag-based and applied to each returned page.
  */
@@ -326,7 +326,7 @@ function mangaFilterSheet(){
     return (ia<0?99:ia)-(ib<0?99:ib);
   });
   const tagsHtml=state.mangaTagsState!=='done'
-    ? `<div class="filter-loading"><span class="loader"></span>Загружаем список жанров из MangaDex…</div>`
+    ? `<div class="filter-loading"><span class="loader"></span>Загружаем список жанров из Remanga…</div>`
     : !tags.length
       ? `<div class="filter-loading">Жанры не загрузились. Проверьте соединение и откройте фильтры снова.</div>`
       : sortedKeys.map(key=>`<div class="filter-group"><b>${esc(TAG_GROUP_LABELS[key]||key)}</b><div class="filter-tag-grid">${groups.get(key).map(tag=>`<button class="filter-tag ${selected.has(tag.id)?'selected':''}" data-manga-tag="${esc(tag.id)}" aria-pressed="${selected.has(tag.id)}">${esc(tag.label)}</button>`).join('')}</div></div>`).join('')
@@ -778,7 +778,7 @@ loadRustCore().catch(()=>{});
   document.querySelector('[data-reader-scroll]')?.addEventListener('error',e=>{
     const img=e.target;
     if(!(img instanceof HTMLImageElement)||img.dataset.fallbackUsed)return;
-    // A mangadex.network node can be down; the same page exists on uploads.
+    // A page host can be down; the fallback keeps the <img> retry alive.
     const fallback=pageFallbackUrl({url:img.getAttribute('src')||''});
     if(fallback&&fallback!==img.src){img.dataset.fallbackUsed='1';img.src=fallback;}
   },true);
@@ -802,7 +802,7 @@ loadRustCore().catch(()=>{});
   input?.addEventListener('input',e=>{state.query=e.target.value;state.page='catalog';state.filter='Все';state.searchPending=true;state.error='';render();clearTimeout(searchTimer);searchTimer=setTimeout(()=>loadCatalog(true),450);});
 }
 // ── Reader ────────────────────────────────────────────────────────────────────
-/** Opens a MangaDex chapter inside the built-in reader. */
+/** Opens a Remanga chapter inside the built-in reader. */
 /**
  * The reader is one continuous strip, so the current page is whatever is on
  * screen. This follows the scroll: it updates the counter, the progress bar and
@@ -884,7 +884,7 @@ function attachPageImage(figure,url,mirror,index){
     updateReaderStatus();
   };
   image.onerror=()=>{
-    // The mangadex.network node can be down; the same file lives on uploads.
+    // Remanga needs a Referer for images; the reader resolves bytes natively.
     if(mirror&&image.src!==mirror&&!figure.dataset.mirrorTried){
       figure.dataset.mirrorTried='1';
       image.src=mirror;
@@ -901,7 +901,9 @@ function attachPageImage(figure,url,mirror,index){
   figure.classList.add('page-loading');
   pageLoader.pending.add(index);
   figure.append(image);
-  resolvePageImage(url)
+  // Remanga protects images with a Referer check, which a plain <img> cannot
+  // send: the bytes are fetched natively with the source's own Referer.
+  resolvePageImage(url,{headers:{Referer:IMAGE_REFERER,'User-Agent':MANGA_UA}})
     .then(src=>{ if(image.src!==src)image.src=src; })
     .catch(()=>image.onerror());
 }
@@ -1032,11 +1034,9 @@ async function openMangaChapter(item, chapterIndex=0) {
   state.modal={type:'reader',item};
   render();
   try {
-    const result=await fetchChapterPages(chapter.id);
+    const result=await fetchChapterPages(chapter.id,{titleId:item.remangaId||item.id});
     if(state.reader.itemId!==item.id||state.reader.chapterIndex!==chapterIndex)return;
-    if(!result.pages.length)throw new Error('MangaDex не вернул страницы для этой главы');
-    // MangaDex serves pages from a Node host that can be down; the same files
-    // live on uploads.mangadex.org. Keep the mirror for the <img> fallback.
+    if(!result.pages.length)throw new Error('Remanga не вернула страницы для этой главы');
     const pages=result.pages.map((page,index)=>({...page,index,fallback:page.fallback||pageFallbackUrl(page)}));
     state.reader={...state.reader,pages,baseUrl:result.baseUrl,loading:false,error:''};
     saveProgressEntry(item.id,{episode:Number(chapter.number)||chapterIndex+1,chapter:chapter.number});
@@ -1070,7 +1070,7 @@ function readerScreen(item){
     </header>
     <span class="reader-status" data-reader-status hidden></span>`;
   const body = reader.loading
-    ? `<div class="reader-loading"><span class="loader"></span><b>Открываем главу ${esc(chapter?.number||'')}</b><small>MangaDex отдаёт страницы напрямую в читалку</small></div>`
+    ? `<div class="reader-loading"><span class="loader"></span><b>Открываем главу ${esc(chapter?.number||'')}</b><small>Remanga отдаёт страницы напрямую в читалку</small></div>`
     : reader.error
       ? `<div class="reader-error"><b>${esc(reader.error)}</b><div class="reader-error-actions"><button class="secondary-btn small" data-reader-retry>Повторить</button><button class="secondary-btn small" data-reader-close>Закрыть</button></div></div>`
       : `<div class="reader-scroll zoom-${zoom==='Оригинал'?'original':zoom==='По ширине'?'width':'height'}" data-reader-scroll tabindex="0">${pages.map((entry,index)=>`<div class="reader-page" data-reader-page="${index}" data-page-url="${esc(readerPageUrl(entry))}" data-page-mirror="${esc(entry?.fallback||'')}" style="--page-ratio:${esc(entry?.ratio||'0.7')}"><span class="reader-page-hint">Страница ${index+1}</span></div>`).join('')}
@@ -1498,7 +1498,7 @@ async function loadMangaResults({query,page,signal,request}){
       if(state.modal?.type==='manga-filters')render();
     }).catch(()=>{state.mangaTagsState='idle';});
   }
-  // Genre choice runs on MangaDex itself (`includedTags`), so it applies to the
+  // Genre choice runs on Remanga itself (`categories`), so it applies to the
   // whole catalogue rather than to the page already in memory.
   const tagIds=[...state.mangaGenres,...colorTagIds(state.mangaTags,state.mangaColor)];
   const result=await searchManga(query,{limit:24,offset:(page-1)*24,signal,tagIds,tagMode:'AND'});
@@ -1507,16 +1507,16 @@ async function loadMangaResults({query,page,signal,request}){
   if(state.page==='manga'&&state.filter==='Ранобэ')items=items.filter(item=>item.type==='Ранобэ');
   state.items=page===1?items:[...state.items,...items.filter(item=>!state.items.some(old=>old.id===item.id))];
   state.pageNum=page;state.hasNext=result.hasNext;
-  state.sources=['MangaDex'];state.warning=query&&!items.length?'MangaDex не нашёл тайтл по этому запросу. Попробуйте английское название или автора.':'';
-  state.sourceHealth=[{name:'MangaDex',status:'ok',message:`Поиск по каталогу манги · ${result.total} тайтлов`}];
+  state.sources=['Remanga'];state.warning=query&&!items.length?'Remanga не нашла тайтл по этому запросу. Попробуйте другое название или автора.':'';
+  state.sourceHealth=[{name:'Remanga',status:'ok',message:`Поиск по каталогу манги · ${result.total} тайтлов`}];
   if(page===1){writeCatalogCache(state.items,localStorage);state.catalogCacheInfo=describeCatalogCache(localStorage);}
 }
 async function loadMangaChapters(item){
   state.reader={...state.reader,itemId:item.id,loading:true,error:'',chapters:[],pages:[],index:0};
   render();
   try {
-    const full=await fetchMangaTitle(item.mangadexId);
-    if(!full)throw new Error('MangaDex не вернул тайтл');
+    const full=await fetchMangaTitle(item.remangaId||item.id);
+    if(!full)throw new Error('Remanga не вернула тайтл');
     const target=findItem(item.id);
     if(target){target.chapters=full.chapters;target.episodeList=full.episodeList;target.readable=full.readable;if(!target.description||target.description.length<40)target.description=full.description;}
     state.reader={...state.reader,chapters:full.chapters,loading:false,error:full.chapters.length?'':'У тайтла нет глав на русском или английском языке.'};
@@ -1570,7 +1570,7 @@ async function loadCatalog(reset=true) {
     try{vkAccessToken=await getVkAccessToken();state.vkConnected=isVkConnected();}
     catch(error){state.vkConnected=false;state.vkAuthStatus=error.message||'Авторизация VK истекла.';}
     const videoQuery=state.genreFilter?`${VIDEO_GENRE_TERMS[state.genreFilter]||state.genreFilter} аниме`:'';
-    // The manga shelf has its own source (MangaDex): metadata-only manga cards
+    // The manga shelf has its own source (Remanga): metadata-only manga cards
     // from AniList cannot be read, so they must not fill this page.
     if(wantsManga()){await loadMangaResults({query:state.query.trim(),page,signal:controller.signal,request});return;}
     const result=await searchCatalog({query:state.query.trim(),filter:state.filter,adult:state.adult,page,signal:controller.signal,sourceFilter:state.sourceFilter,videoQuery,videoCredentials:{youtubeApiKey:state.settings.youtubeApiKey,vkAccessToken},refreshVkAccessToken});

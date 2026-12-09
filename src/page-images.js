@@ -35,7 +35,7 @@ function remember(url, entry) {
  * built from natively fetched bytes in the APK.
  * @throws when the page could not be downloaded, so the caller can try a mirror
  */
-export async function resolvePageImage(url) {
+export async function resolvePageImage(url, { headers = {} } = {}) {
   if (!url) throw new Error('Нет адреса страницы');
   if (!native()) return url;
   const cached = cache.get(url);
@@ -49,7 +49,7 @@ export async function resolvePageImage(url) {
       responseType: 'blob',
       connectTimeout: 20000,
       readTimeout: 40000,
-      headers: { Accept: 'image/*' },
+      headers: { Accept: 'image/*', ...headers },
     });
     if (!response || response.status < 200 || response.status >= 300) {
       throw Object.assign(new Error(`HTTP ${response?.status || 0}`), { status: response?.status || 0 });

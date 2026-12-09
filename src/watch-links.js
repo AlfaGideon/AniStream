@@ -25,7 +25,7 @@ export function platformSearches(item, title = item?.title) {
   // searchSource in catalog.js), because opening a third-party site from the
   // title page is exactly what the owner rejected.
   if (item?.mediaType === 'MANGA') return [
-    { name: 'MangaDex', inApp: true },
+    { name: 'Remanga', inApp: true },
     { name: 'Remanga', inApp: false },
     { name: 'MANGA Plus', inApp: false },
     { name: 'BOOK☆WALKER', inApp: false },

@@ -56,11 +56,44 @@ export async function requestJson(url, { method = 'GET', headers = {}, data, sig
     return await response.json();
   } catch (error) {
     if (error.name === 'AbortError') throw Object.assign(new Error('Таймаут запроса'), { code: 'TIMEOUT' });
+    // A browser blocks cross-origin calls that send no CORS headers (Remanga,
+    // Shikimori). Capacitor can still perform the request through the native
+    // layer, which is not subject to CORS, so retry there before giving up.
+    if (canRetryNatively(error)) return nativeJson(url, { method, headers, data, timeout });
     throw error;
   } finally {
     clearTimeout(timer);
     if (signal) signal.removeEventListener('abort', forward);
   }
+}
+
+/** A CORS/network failure that native networking may still solve. */
+function canRetryNatively(error) {
+  if (error?.status) return false; // the server answered: CORS is not the issue
+  const text = `${error?.name || ''} ${error?.message || ''}`.toLowerCase();
+  return error instanceof TypeError || /failed to fetch|networkerror|load failed|cors/.test(text);
+}
+
+/** Same contract as the native branch above, used as the browser fallback. */
+async function nativeJson(url, { method, headers, data, timeout }) {
+  const response = await CapacitorHttp.request({
+    url,
+    method,
+    headers: { Accept: 'application/json', ...headers },
+    data,
+    connectTimeout: timeout,
+    readTimeout: timeout,
+  });
+  if (response.status < 200 || response.status >= 300) {
+    const error = new Error(`HTTP ${response.status}`);
+    error.status = response.status;
+    error.body = response.data;
+    throw error;
+  }
+  if (typeof response.data === 'string') {
+    try { return JSON.parse(response.data); } catch { return response.data; }
+  }
+  return response.data;
 }
 
 /**

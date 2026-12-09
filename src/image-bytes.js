@@ -17,7 +17,7 @@ export function toBytes(data) {
   return new Blob([bytes]);
 }
 
-/** Content type from a file extension; MangaDex serves jpg/png/webp. */
+/** Content type from a file extension; manga hosts serve jpg/png/webp. */
 export function guessMime(url) {
   const ext = String(url).split('?')[0].split('.').pop()?.toLowerCase();
   if (ext === 'png') return 'image/png';
