@@ -19,6 +19,7 @@
 //!   count_playable(ptr, len) -> count
 //!   anilibria_detail(json_ptr, len, dst, cap) -> written_len
 //!   manga_pages(json_ptr, len, dst, cap, data_saver) -> written_len
+//!   filter_cards(json_ptr, len, dst, cap) -> written_len
 
 #![cfg_attr(feature = "wasm", no_std)]
 
@@ -29,6 +30,7 @@ fn panic(_info: &core::panic::PanicInfo) -> ! {
 }
 
 pub mod detail;
+pub mod filter;
 pub mod json;
 pub mod merge;
 pub mod reader;
@@ -57,7 +59,7 @@ fn ascii_lower(byte: u8) -> u8 {
 
 #[no_mangle]
 pub extern "C" fn abi_version() -> i32 {
-    3
+    4
 }
 
 /// Writes the normalized key of a title into `dst` and returns its length.
@@ -459,4 +461,28 @@ pub extern "C" fn merge_cards(src_ptr: *const u8, src_len: usize, dst_ptr: *mut 
     let mut out = vec::Vec::from_raw(dst_ptr, dst_cap);
     result.write_stats(&mut out);
     out.len() as i32
+}
+
+/// Which catalogue cards the current tab may show.
+///
+/// Input: `{filter, playableOnly, genre, year, minRating, saved, mangaPage, items:[card]}`.
+/// Output: `{visible, mask:[0|1, ...]}` — one flag per input card, in order.
+/// Returns bytes written, or -1 invalid JSON / -2 buffer too small.
+#[no_mangle]
+pub extern "C" fn filter_cards(src_ptr: *const u8, src_len: usize, dst_ptr: *mut u8, dst_cap: usize) -> i32 {
+    if src_len == 0 || dst_ptr.is_null() || dst_cap == 0 { return -1; }
+    vec::reset();
+    let source = match core::str::from_utf8(slice(src_ptr, src_len)) {
+        Ok(text) => text,
+        Err(_) => return -1,
+    };
+    let json = match json::Json::parse(source) {
+        Some(parsed) => parsed,
+        None => return -1,
+    };
+    let mut out = vec::Vec::from_raw(dst_ptr, dst_cap);
+    filter::filter_catalogue(&json, 1, &mut out);
+    let written = out.len();
+    if written >= dst_cap { return -2; }
+    written as i32
 }

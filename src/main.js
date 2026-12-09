@@ -11,7 +11,7 @@ import { findRutubeEpisodes } from './catalog.js';
 import { offlineShelf } from './offline-shelf.js';
 import { readCatalogCache, writeCatalogCache, describeCatalogCache, clearCatalogCache } from './catalog-cache.js';
 import { searchManga, fetchMangaTitle, fetchChapterPages, pageFallbackUrl } from './manga.js';
-import { loadRustCore } from './rust-core.js';
+import { loadRustCore, filterCards } from './rust-core.js';
 import { connectVk, disconnectVk, getVkAccessToken, refreshVkAccessToken, initializeVkAuth, isVkConnected } from './vk-auth.js';
 import { App as CapacitorApp } from '@capacitor/app';
 
@@ -97,6 +97,21 @@ function section(title, subtitle, items, action='Смотреть всё') {
 }
 function visibleItems() {
   let all = state.page === 'saved' ? [...state.saved.values()] : state.items;
+  // The filtering rules themselves live in the Rust core (src/filter.rs): it
+  // receives the cards plus the current settings and returns a keep-mask. The
+  // JS path below is the fallback for WebViews where wasm is unavailable.
+  const mask = filterCards({
+    filter: state.page === 'manga' ? '' : state.filter,
+    mangaPage: state.page === 'manga',
+    playableOnly: state.page !== 'saved' && state.settings.playableOnly !== false,
+    genre: state.genreFilter,
+    year: state.yearFilter,
+    minRating: state.minRating,
+    items: all,
+  });
+  if (mask && Array.isArray(mask.mask) && mask.mask.length === all.length) {
+    return all.filter((_, index) => mask.mask[index] === 1);
+  }
   if (state.page === 'manga') all=all.filter(item => ['Манга','Ранобэ'].includes(item.type));
   else if (state.page !== 'saved') {
     if (state.filter === 'Аниме') all=all.filter(item => item.type === 'Аниме' || item.mediaType === 'VIDEO' || (item.type === '18+' && item.mediaType === 'ANIME'));
@@ -466,6 +481,7 @@ loadRustCore().catch(()=>{});
     if(e.key==='ArrowRight'){e.preventDefault();stepReader(state.settings.readerRtl?-1:1);}
     if(e.key==='ArrowLeft'){e.preventDefault();stepReader(state.settings.readerRtl?1:-1);}
   });
+  bindReaderScroll();
   document.querySelector('[data-reader-scroll]')?.addEventListener('error',e=>{
     const img=e.target;
     if(!(img instanceof HTMLImageElement)||img.dataset.fallbackUsed)return;
@@ -494,6 +510,62 @@ loadRustCore().catch(()=>{});
 }
 // ── Reader ────────────────────────────────────────────────────────────────────
 /** Opens a MangaDex chapter inside the built-in reader. */
+/**
+ * The reader is one continuous strip, so the current page is whatever is on
+ * screen. This follows the scroll: it updates the counter, the progress bar and
+ * remembers the position, so reopening a chapter returns to the same place.
+ */
+function bindReaderScroll(){
+  const view=document.querySelector('[data-reader-scroll]');
+  if(!view)return;
+  const counter=document.querySelector('[data-reader-counter]');
+  const bar=document.querySelector('[data-reader-progress]');
+  const total=Math.max(1,state.reader.pages.length);
+  let frame=0;
+  const update=()=>{
+    frame=0;
+    const figures=view.querySelectorAll('[data-reader-page]');
+    let current=0;
+    const middle=view.scrollTop+view.clientHeight*0.4;
+    figures.forEach((figure,index)=>{if(figure.offsetTop<=middle)current=index;});
+    state.reader.index=Math.min(total-1,current);
+    if(counter)counter.textContent=`${current+1} / ${total}`;
+    if(bar){
+      const scrolled=view.scrollTop/((view.scrollHeight-view.clientHeight)||1);
+      bar.style.width=`${Math.min(100,Math.round(scrolled*100))}%`;
+    }
+    saveReaderPosition(state.reader.chapter?.id,current);
+  };
+  view.addEventListener('scroll',()=>{if(!frame)frame=requestAnimationFrame(update);},{passive:true});
+  // Start where the reader stopped last time (only for the same chapter).
+  const saved=readReaderPosition(state.reader.chapter?.id);
+  if(saved>0){
+    const figure=view.querySelector(`[data-reader-page="${saved}"]`);
+    if(figure)view.scrollTop=figure.offsetTop;
+  }
+  requestAnimationFrame(update);
+}
+
+const READER_POSITION_KEY='anistream-reader-positions-v1';
+function readReaderPositions(){
+  try{return JSON.parse(localStorage.getItem(READER_POSITION_KEY)||'{}')||{};}catch{return {};}
+}
+function readReaderPosition(chapterId){
+  if(!chapterId)return 0;
+  return Number(readReaderPositions()[String(chapterId)])||0;
+}
+function saveReaderPosition(chapterId,index){
+  if(!chapterId)return;
+  try{
+    const all=readReaderPositions();
+    all[String(chapterId)]=index;
+    // keep the store small
+    const keys=Object.keys(all);
+    if(keys.length>80)delete all[keys[0]];
+    localStorage.setItem(READER_POSITION_KEY,JSON.stringify(all));
+  }catch{ /* storage is optional */ }
+}
+
 /** Moves the reader by one page and keeps the current page in view. */
 function stepReader(delta){
   const total=state.reader.pages.length;
@@ -503,11 +575,9 @@ function stepReader(delta){
   state.reader.index=next;
   const view=document.querySelector('[data-reader-scroll]');
   const image=view?.querySelector(`[data-reader-page="${next}"]`);
-  const current=view?.querySelector('[data-reader-page]:not([data-hidden])');
-  if(current&&current!==image)current.setAttribute('data-hidden','true');
-  if(image){image.removeAttribute('data-hidden');image.scrollIntoView?.({block:'start'});}
-  const counter=document.querySelector('.reader-page-count');
-  if(counter&&!counter.dataset.static)counter.textContent=`${next+1} / ${total}`;
+  if(view&&image)view.scrollTo({top:image.offsetTop,behavior:'smooth'});
+  const counter=document.querySelector('[data-reader-counter]')||document.querySelector('.reader-page-count');
+  if(counter)counter.textContent=`${next+1} / ${total}`;
 }
 async function openMangaChapter(item, chapterIndex=0) {
   const chapter=(item.chapters||[])[chapterIndex];
@@ -518,7 +588,10 @@ async function openMangaChapter(item, chapterIndex=0) {
     const result=await fetchChapterPages(chapter.id);
     if(state.reader.itemId!==item.id||state.reader.chapterIndex!==chapterIndex)return;
     if(!result.pages.length)throw new Error('MangaDex не вернул страницы для этой главы');
-    state.reader={...state.reader,pages:result.pages,baseUrl:result.baseUrl,loading:false,error:''};
+    // MangaDex serves pages from a Node host that can be down; the same files
+    // live on uploads.mangadex.org. Keep the mirror for the <img> fallback.
+    const pages=result.pages.map(page=>({...page,fallback:page.fallback||pageFallbackUrl(page)}));
+    state.reader={...state.reader,pages,baseUrl:result.baseUrl,loading:false,error:''};
     saveProgressEntry(item.id,{episode:Number(chapter.number)||chapterIndex+1,chapter:chapter.number});
   } catch(error) {
     state.reader={...state.reader,pages:[],loading:false,error:`Не удалось открыть главу: ${error.message||'ошибка сети'}`};
@@ -531,31 +604,33 @@ function readerPageUrl(page) { return safeUrl(page?.url) || pageFallbackUrl(page
 function mangaReaderView() {
   const reader=state.reader;
   const pages=reader.pages||[];
-  const page=pages[reader.index];
   const chapters=reader.chapters||[];
   const chapter=reader.chapter||null;
   const hasPrev=reader.chapterIndex>0;
   const hasNext=reader.chapterIndex<chapters.length-1;
-  const zoom=state.settings.readerZoom||'По высоте';
+  const zoom=state.settings.readerZoom||'По ширине';
   const rtl=Boolean(state.settings.readerRtl);
-  const progress=pages.length?`${reader.index+1} / ${pages.length}`:'';
+  const progress=pages.length?`${(reader.index||0)+1} / ${pages.length}`:'';
   if(reader.loading)return `<section class="manga-reader"><div class="reader-loading"><span class="loader"></span><b>Открываем главу ${esc(chapter?.number||'')}</b><small>MangaDex отдаёт страницы напрямую в читалку</small></div></section>`;
   if(reader.error)return `<section class="manga-reader"><div class="reader-error"><b>${esc(reader.error)}</b><div class="reader-error-actions"><button class="secondary-btn small" data-reader-retry>Повторить</button>${hasNext?`<button class="secondary-btn small" data-reader-chapter="${reader.chapterIndex+1}">Следующая глава ${icon('chevron',14)}</button>`:''}</div></div></section>`;
-  if(!page)return '';
-  const src=readerPageUrl(page);
-  return `<section class="manga-reader ${rtl?'rtl':''}" data-reader-view tabindex="0">
+  if(!pages.length)return '';
+  // One continuous column of pages, like any manga reader: the whole chapter is
+  // in the DOM and scrolls, instead of showing a single page at a time.
+  const strip=pages.map((entry,index)=>`<figure class="reader-page" data-reader-page="${index}"><img src="${esc(readerPageUrl(entry))}" data-fallback="${esc(entry?.fallback||'')}" alt="Страница ${index+1}" loading="${index<4?'eager':'lazy'}" decoding="async" class="reader-img zoom-${zoom==='Оригинал'?'original':zoom==='По ширине'?'width':'height'}" onerror="this.dataset.failed='1';const f=this.dataset.fallback;if(f&&this.src!==f){this.src=f;}"/><figcaption class="reader-page-number">${index+1}</figcaption></figure>`).join('');
+  return `<section class="manga-reader reader-strip-mode ${rtl?'rtl':''}" data-reader-view tabindex="0">
     <div class="reader-toolbar">
       <button class="text-link" data-reader-chapter="${reader.chapterIndex-1}" ${hasPrev?'':'disabled'}>${icon('back',15)} Глава</button>
       <span class="reader-heading">${esc(reader.title||'')}${chapter?.number?` · глава ${esc(chapter.number)}`:''}</span>
       <button class="text-link" data-reader-chapter="${reader.chapterIndex+1}" ${hasNext?'':'disabled'}>Глава ${icon('chevron',15)}</button>
     </div>
-    <div class="reader-scroll" data-reader-scroll>
-      ${pages.map((entry,index)=>`<img src="${esc(readerPageUrl(entry))}" data-reader-page="${index}" alt="Страница ${index+1}" loading="${index<3?'eager':'lazy'}" decoding="async" class="reader-img zoom-${zoom==='Оригинал'?'original':zoom==='По ширине'?'width':'height'}" ${index===reader.index?'':'data-hidden="true"'}/>`).join('')}
+    <div class="reader-scroll" data-reader-scroll>${strip}
+      <div class="reader-end">${hasNext?`<button class="primary-btn" data-reader-chapter="${reader.chapterIndex+1}">Следующая глава ${icon('chevron',16)}</button>`:'<span>Конец главы</span>'}</div>
     </div>
+    <div class="reader-progress-bar"><span data-reader-progress></span></div>
     <div class="reader-controls">
-      <button class="secondary-btn small" data-reader-step="${rtl?1:-1}" ${(rtl?reader.index===pages.length-1:reader.index===0)?'disabled':''} aria-label="Предыдущая страница">${icon('back',16)}</button>
-      <span class="reader-page-count">${progress}${chapter?.group?` · ${esc(chapter.group)}`:''}${chapter?.language?` · ${esc(chapter.language.toUpperCase())}`:''}</span>
-      <button class="secondary-btn small" data-reader-step="${rtl?-1:1}" ${(rtl?reader.index===0:reader.index===pages.length-1)?'disabled':''} aria-label="Следующая страница">${icon('chevron',16)}</button>
+      <button class="secondary-btn small" data-reader-chapter="${reader.chapterIndex-1}" ${hasPrev?'':'disabled'}>${icon('back',15)}</button>
+      <span class="reader-page-count" data-reader-counter>${progress}${chapter?.group?` · ${esc(chapter.group)}`:''}${chapter?.language?` · ${esc(chapter.language.toUpperCase())}`:''}</span>
+      <button class="secondary-btn small" data-reader-chapter="${reader.chapterIndex+1}" ${hasNext?'':'disabled'}>${icon('chevron',15)}</button>
     </div>
   </section>`;
 }

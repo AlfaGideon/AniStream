@@ -5,7 +5,6 @@
 //! keeps memory use bounded and predictable — the catalogue logic never needs
 //! more than a few thousand nodes per call.
 
-use core::cell::UnsafeCell;
 
 const SLAB_BYTES: usize = 3 * 1024 * 1024;
 const HEADER: usize = core::mem::size_of::<usize>();

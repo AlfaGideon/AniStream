@@ -391,11 +391,6 @@ fn sep(out: &mut Vec<u8>) {
     out.push(b',');
 }
 
-fn push_str(out: &mut Vec<u8>, text: &[u8]) {
-    out.push(b'"');
-    for byte in text { out.push(*byte); }
-    out.push(b'"');
-}
 
 fn push_escaped(out: &mut Vec<u8>, text: &str) {
     let mut buffer = [0u8; 4096];
