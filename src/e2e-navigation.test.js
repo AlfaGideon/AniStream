@@ -60,3 +60,38 @@ test('the catalogue paints from the local cache before any request', () => {
   assert.match(source, /state\.items=cache\.items/);
   assert.match(source, /writeCatalogCache\(state\.items,localStorage\)/);
 });
+
+test('the profile screen is reachable from the sidebar, the top bar and the phone nav', () => {
+  assert.match(source, /<button class="profile" data-page="profile">/);
+  assert.match(source, /<button class="top-avatar" data-page="profile"/);
+  assert.match(source, /<button data-page="profile" class="\$\{state\.page==='profile'\?'active':''\}">\$\{icon\('sliders',18\)\}/);
+  // Settings must stay reachable now that the avatar opens the profile.
+  assert.match(source, /data-settings>Настройки приложения</);
+});
+
+test('the profile stores nickname, avatar, background and accent on the device', () => {
+  assert.match(source, /anistream-profile-v1/);
+  assert.match(source, /data-profile-nickname/);
+  assert.match(source, /data-profile-avatar/);
+  assert.match(source, /data-profile-background/);
+  assert.match(source, /data-profile-accent/);
+  // An animated avatar must not be flattened through a canvas.
+  assert.match(source, /reader\.readAsDataURL\(file\)/);
+  assert.doesNotMatch(source, /toDataURL\('image\/jpeg'\)/);
+  // The background is painted for the whole app, not only the profile page.
+  assert.match(source, /document\.body\.classList\.toggle\('has-profile-background'/);
+});
+
+test('catalogue covers are loaded through the native image loader', () => {
+  // An inline onerror handler is dropped by the WebView CSP, which is why only
+  // the first few posters appeared.
+  assert.doesNotMatch(source, /onerror="const list=/);
+  assert.match(source, /bindCoverImages\(\);/);
+  assert.match(source, /data-cover-src=/);
+});
+
+test('the HLS path reports why a stream failed instead of spinning', () => {
+  assert.match(source, /fetchPlaylistText\(manifest\)/);
+  assert.match(source, /CDN AniLibria отказал в доступе к видео/);
+  assert.match(source, /watchStall\(playlist \? 9000 : 18000, attemptId\)/);
+});
