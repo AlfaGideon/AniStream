@@ -1,7 +1,7 @@
 import { Capacitor, CapacitorHttp } from '@capacitor/core';
 import { vkEmbed } from './media-links.js';
 import { fetchAnilibriaCatalog, findAnilibriaMatches, rankMatches, isSameStory } from './anilibria.js';
-import { searchManga } from './manga.js';
+import { searchManga } from './remanga.js';
 import { withDeadline } from './http.js';
 import { offlineShelf, findSeed } from './offline-shelf.js';
 import { mergeCatalogue } from './rust-core.js';
@@ -283,9 +283,9 @@ export async function searchSource(source, query, { signal, youtubeApiKey = '', 
   const trimmed = String(query || '').trim();
   if (!trimmed) return { source, items: [], status: 'empty', message: 'Пустой запрос.' };
   try {
-    if (source === 'MangaDex') {
+    if (source === 'Remanga') {
       const result = await searchManga(trimmed, { limit: 12, signal });
-      return { source, items: result.items, status: result.items.length ? 'ok' : 'empty', message: result.items.length ? '' : 'MangaDex ничего не нашёл по этому названию.' };
+      return { source, items: result.items, status: result.items.length ? 'ok' : 'empty', message: result.items.length ? '' : 'Remanga ничего не нашла по этому названию.' };
     }
     if (source === 'RuTube') {
       const result = await withDeadline(queryRutubeVideos({ query: trimmed, signal }), SOURCE_DEADLINE_MS, 'RuTube не ответил вовремя');

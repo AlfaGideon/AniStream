@@ -35,7 +35,7 @@ test('playability is confirmed in the background, never guessed', () => {
 test('the manga page uses its own source instead of metadata-only catalogues', () => {
   assert.match(source, /const wantsManga=\(\)=>state\.page==='manga'/);
   assert.match(source, /if\(wantsManga\(\)\)\{await loadMangaResults/);
-  assert.match(source, /state\.sources=\['MangaDex'\]/);
+  assert.match(source, /state\.sources=\['Remanga'\]/);
 });
 
 test('settings expose every tab and switch', () => {

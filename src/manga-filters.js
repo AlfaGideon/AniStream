@@ -4,14 +4,14 @@
 // with sub-genres the way Remanga offers them, plus a colour variant ("только
 // цветное" / "только чёрно-белое") and a format choice (манга / манхва / ранобэ).
 //
-// Nothing is hard-coded from memory: the genre list is read from MangaDex's own
+// Nothing is hard-coded from memory: the genre list is read from the manga source itself
 // `/manga/tag` endpoint (real ids, real names, grouped by the source itself), so
 // the sheet offers exactly the categories that exist and the choice is applied
 // server-side with `includedTags[]` + `tagMode=and` — not by sifting a few pages
 // already in memory. Colour and shape have no dedicated field; they are matched
 // on the tag names the API returns for each title.
 
-/** Tag ids grouped by MangaDex's own `group` attribute, localised for display. */
+/** Tag ids grouped by the source's own `group` attribute, localised for display. */
 export const TAG_GROUP_LABELS = {
   genre: 'Жанры',
   theme: 'Поджанры и темы',
@@ -37,7 +37,7 @@ const RU_TAG_NAMES = {
   'Official Colored': 'Официальный цвет', '4-Koma': 'Ёнкома', Novel: 'Ранобэ', 'Adapted to Anime': 'Есть аниме',
 };
 
-/** Display name for a MangaDex tag. */
+/** Display name for a source tag. */
 export function tagLabel(name) {
   return RU_TAG_NAMES[name] || name;
 }
@@ -53,7 +53,7 @@ const tagNames = item => [...(item.genres || []), ...(item.tags || [])].map(lowe
 /** Colour choices offered in the sheet; `tagHint` maps to real MangaDex tags. */
 export const COLOR_OPTIONS = [
   { value: '', label: 'Любой' },
-  // "Full Color" / "Official Colored" / "Fan Colored" — the tags MangaDex uses.
+  // "Full Color" / "Official Colored" / "Цветное" — the markers sources use.
   { value: 'color', label: 'Цветное', tagHint: /\b(full|fan|official)?[\s-]*colou?r(ed)?\b/i },
   { value: 'mono', label: 'Чёрно-белое' },
 ];
