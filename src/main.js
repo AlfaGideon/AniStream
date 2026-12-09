@@ -325,8 +325,16 @@ function mangaFilterSheet(){
     const ia=order.indexOf(a),ib=order.indexOf(b);
     return (ia<0?99:ia)-(ib<0?99:ib);
   });
-  const tagsHtml=state.mangaTagsState!=='done'
+  // The genre list comes from the manga source (Remanga). It is loaded on
+  // demand, so the sheet has to explain a slow or blocked load instead of
+  // showing an endless spinner.
+  const tagsHint=state.mangaTagsState==='loading'||state.mangaTagsState==='idle'
     ? `<div class="filter-loading"><span class="loader"></span>Загружаем список жанров из Remanga…</div>`
+    : state.mangaTagsState==='error'
+      ? `<div class="filter-loading">Remanga не отдала список жанров (доступна не из всех стран). Цвет и формат ниже работают и без неё.</div>`
+      : '';
+  const tagsHtml=tagsHint
+    ? tagsHint
     : !tags.length
       ? `<div class="filter-loading">Жанры не загрузились. Проверьте соединение и откройте фильтры снова.</div>`
       : sortedKeys.map(key=>`<div class="filter-group"><b>${esc(TAG_GROUP_LABELS[key]||key)}</b><div class="filter-tag-grid">${groups.get(key).map(tag=>`<button class="filter-tag ${selected.has(tag.id)?'selected':''}" data-manga-tag="${esc(tag.id)}" aria-pressed="${selected.has(tag.id)}">${esc(tag.label)}</button>`).join('')}</div></div>`).join('')
@@ -666,6 +674,8 @@ loadRustCore().catch(()=>{});
     state.page=state.page==='manga'?'manga':'catalog';
     state.modal={type:'manga-filters'};
     render();
+    // The genre list is fetched when the sheet opens, not on page load.
+    ensureMangaTags();
   }));
   document.querySelectorAll('[data-manga-tag]').forEach(el=>el.addEventListener('click',()=>{
     const id=el.dataset.mangaTag;
@@ -692,6 +702,9 @@ loadRustCore().catch(()=>{});
   document.querySelector('[data-apply-manga-filters]')?.addEventListener('click',()=>{
     state.modal=null;
     if(state.page!=='manga'&&!['Манга','Ранобэ'].includes(state.filter))state.page='manga';
+    // Browsing by genre is a catalogue request, not a title search: a leftover
+    // query would filter the results down to nothing.
+    state.query='';
     loadCatalog(true);
   });
   document.querySelector('[data-clear-manga-filters]')?.addEventListener('click',()=>{
@@ -799,7 +812,11 @@ loadRustCore().catch(()=>{});
   document.querySelectorAll('[data-float-close]').forEach(el=>el.addEventListener('click',()=>{stopPlayback();render();}));
   document.querySelectorAll('[data-info]').forEach(el=>el.addEventListener('click',e=>{e.preventDefault();state.modal={type:'info',key:el.dataset.info};render();}));
   const input=document.querySelector('#search');
-  input?.addEventListener('input',e=>{state.query=e.target.value;state.page='catalog';state.filter='Все';state.searchPending=true;state.error='';render();clearTimeout(searchTimer);searchTimer=setTimeout(()=>loadCatalog(true),450);});
+  input?.addEventListener('input',e=>{state.query=e.target.value;
+    // Stay on the manga shelf when the query is typed there: forcing filter
+    // 'Все' sent a manga search to AniList/Jikan/Kitsu, which cannot be read.
+    if(!wantsManga()){state.page='catalog';state.filter='Все';}
+    state.searchPending=true;state.error='';render();clearTimeout(searchTimer);searchTimer=setTimeout(()=>loadCatalog(true),450);});
 }
 // ── Reader ────────────────────────────────────────────────────────────────────
 /** Opens a Remanga chapter inside the built-in reader. */
@@ -1488,20 +1505,64 @@ async function verifyPlayability(items){
     render();
   }
 }
+/**
+ * Loads the manga genre list once, on demand.
+ *
+ * The shelf opens before this resolves: a slow source must not hold back the
+ * grid. A failure keeps the sheet usable — local colour/format filters still
+ * work — and the state records why.
+ */
+function ensureMangaTags(signal){
+  if(state.mangaTagsState==='loading'||state.mangaTagsState==='done')return;
+  state.mangaTagsState='loading';
+  fetchMangaTags({signal})
+    .then(tags=>{
+      state.mangaTags=(tags||[]).map(tag=>({...tag,label:tagLabel(tag.name)}));
+      state.mangaTagsState=state.mangaTags.length?'done':'empty';
+      if(state.modal?.type==='manga-filters')render();
+    })
+    .catch(()=>{
+      state.mangaTagsState='error';
+      if(state.modal?.type==='manga-filters')render();
+    });
+}
+
+/** Genre filter names mapped to the ids the manga source expects. */
+function mangaGenreIds(){
+  if(!state.mangaGenres.length)return [];
+  const byLabel=new Map((state.mangaTags||[]).map(tag=>[String(tag.name).toLowerCase(),tag.id]));
+  return state.mangaGenres.map(genre=>byLabel.get(String(genre).toLowerCase())).filter(Boolean);
+}
 async function loadMangaResults({query,page,signal,request}){
   // The genre list is read once from the source; the sheet shows real categories.
-  if(state.mangaTagsState==='idle'){
-    state.mangaTagsState='loading';
-    fetchMangaTags({signal}).then(tags=>{
-      state.mangaTags=(tags||[]).map(tag=>({...tag,label:tagLabel(tag.name)}));
-      state.mangaTagsState='done';
-      if(state.modal?.type==='manga-filters')render();
-    }).catch(()=>{state.mangaTagsState='idle';});
-  }
+  ensureMangaTags(signal);
   // Genre choice runs on Remanga itself (`categories`), so it applies to the
   // whole catalogue rather than to the page already in memory.
-  const tagIds=[...state.mangaGenres,...colorTagIds(state.mangaTags,state.mangaColor)];
-  const result=await searchManga(query,{limit:24,offset:(page-1)*24,signal,tagIds,tagMode:'AND'});
+  const tagIds=[...mangaGenreIds(),...colorTagIds(state.mangaTags,state.mangaColor)];
+  // A query is searched on Remanga; only the empty feed applies the filter
+  // sheet, because a title that does not carry the genre tag would vanish.
+  const searchLimit = 24;
+  const searchOffset = (page - 1) * searchLimit;
+  let result;
+  try {
+    result = await searchManga(query, { limit: searchLimit, offset: searchOffset, tagIds: query ? [] : tagIds });
+  } catch (error) {
+    if(request!==state.requestId)return;
+    // Remanga answers only Russian addresses (DDoS-Guard); the message must say
+    // what happened instead of looking like a broken catalogue.
+    const friendly = /HTTP 403|HTTP 40[13]/.test(error.message||'')
+      ? 'Remanga закрывает доступ не из России (DDoS-Guard). Включите VPN с российским адресом или откройте раздел из мобильной сети РФ.'
+      : `Манга-источник Remanga недоступен: ${error.message || 'ошибка сети'}. Другие каталоги не подставляются — они не дают читаемых глав.`;
+    state.items = [];
+    state.hasNext = false;
+    state.loading = false;
+    state.sources = ['Remanga'];
+    state.warning = friendly;
+    state.error = '';
+    state.sourceHealth = [{ name: 'Remanga', status: 'error', message: error.message || 'ошибка сети' }];
+    render();
+    return;
+  }
   if(request!==state.requestId)return;
   let items=applyLocalMangaFilters(result.items,state);
   if(state.page==='manga'&&state.filter==='Ранобэ')items=items.filter(item=>item.type==='Ранобэ');
