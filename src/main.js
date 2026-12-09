@@ -11,6 +11,7 @@ import { findRutubeEpisodes } from './catalog.js';
 import { offlineShelf } from './offline-shelf.js';
 import { readCatalogCache, writeCatalogCache, describeCatalogCache, clearCatalogCache } from './catalog-cache.js';
 import { searchManga, fetchMangaTitle, fetchChapterPages, pageFallbackUrl } from './manga.js';
+import { resolvePageImage, releasePageImages } from './page-images.js';
 import { loadRustCore, filterCards } from './rust-core.js';
 import { connectVk, disconnectVk, getVkAccessToken, refreshVkAccessToken, initializeVkAuth, isVkConnected } from './vk-auth.js';
 import { App as CapacitorApp } from '@capacitor/app';
@@ -482,7 +483,9 @@ loadRustCore().catch(()=>{});
   document.querySelectorAll('[data-reader-close]').forEach(el=>el.addEventListener('click',()=>{
     state.modal=null;
     state.readerPanels=null;
-    state.reader={...state.reader,pages:[]};
+    state.reader={...state.reader,pages:[],chapter:null};
+    pageLoader={chapterId:'',done:new Set(),failed:new Set(),pending:new Set()};
+    releasePageImages();
     render();
   }));
   document.querySelectorAll('[data-reader-settings]').forEach(el=>el.addEventListener('click',e=>{
@@ -522,6 +525,7 @@ loadRustCore().catch(()=>{});
     if(e.key==='ArrowLeft'){e.preventDefault();stepReader(state.settings.readerRtl?1:-1);}
   });
   bindReaderScroll();
+  bindPageImages();
   document.querySelector('[data-reader-scroll]')?.addEventListener('error',e=>{
     const img=e.target;
     if(!(img instanceof HTMLImageElement)||img.dataset.fallbackUsed)return;
@@ -568,6 +572,114 @@ function toggleReaderChrome(){
   screen.querySelectorAll('.reader-top,.reader-bottom').forEach(el=>{
     if(hidden)el.setAttribute('hidden','');else el.removeAttribute('hidden');
   });
+}
+
+/**
+ * Loads reader pages as real images.
+ *
+ * Each page is a fixed-size placeholder first, so the strip has its full height
+ * immediately and the counter/scroll position make sense. Images are then
+ * attached a window at a time, nearest to the current position first: a
+ * 200-page chapter no longer fires 200 simultaneous requests.
+ *
+ * In the APK the bytes come through native networking (`resolvePageImage`),
+ * because the page nodes do not allow CORS and the webview would keep them
+ * blank — that was the reader showing only "Конец главы".
+ */
+const PAGE_WINDOW=6;
+let pageLoader={chapterId:'',done:new Set(),failed:new Set(),pending:new Set()};
+
+function attachPageImage(figure,url,mirror,index){
+  if(figure.querySelector('img'))return;
+  const image=new Image();
+  image.className='reader-img';
+  image.alt=`Страница ${index+1}`;
+  image.decoding='async';
+  image.dataset.readerImage='1';
+  image.onload=()=>{
+    figure.classList.remove('page-loading');
+    figure.classList.add('page-ready');
+    if(image.naturalWidth&&image.naturalHeight){
+      figure.style.setProperty('--page-ratio',(image.naturalHeight/image.naturalWidth).toFixed(4));
+      figure.style.setProperty('--page-w',`${image.naturalWidth}px`);
+    }
+    pageLoader.done.add(index);
+    pageLoader.pending.delete(index);
+    updateReaderStatus();
+  };
+  image.onerror=()=>{
+    // The mangadex.network node can be down; the same file lives on uploads.
+    if(mirror&&image.src!==mirror&&!figure.dataset.mirrorTried){
+      figure.dataset.mirrorTried='1';
+      image.src=mirror;
+      return;
+    }
+    pageLoader.failed.add(index);
+    pageLoader.pending.delete(index);
+    figure.classList.remove('page-loading');
+    figure.classList.add('page-failed');
+    const hint=figure.querySelector('.reader-page-hint');
+    if(hint)hint.textContent=`Страница ${index+1} не загрузилась — нажмите, чтобы повторить`;
+    updateReaderStatus();
+  };
+  figure.classList.add('page-loading');
+  pageLoader.pending.add(index);
+  figure.append(image);
+  resolvePageImage(url)
+    .then(src=>{ if(image.src!==src)image.src=src; })
+    .catch(()=>image.onerror());
+}
+
+function pumpPageImages(){
+  const view=document.querySelector('[data-reader-scroll]');
+  if(!view)return;
+  const figures=[...view.querySelectorAll('[data-reader-page]')];
+  if(!figures.length)return;
+  const middle=view.scrollTop+view.clientHeight*0.5;
+  const nearest=figures.slice().sort((a,b)=>Math.abs(a.offsetTop-middle)-Math.abs(b.offsetTop-middle));
+  // Only a small window is in flight: the next pages are requested by scrolling,
+  // so opening a 200-page chapter does not start 200 downloads at once.
+  let budget=Math.max(0,PAGE_WINDOW-pageLoader.pending.size);
+  for(const figure of nearest){
+    if(budget<=0)break;
+    const index=Number(figure.dataset.readerPage);
+    if(figure.querySelector('img')||pageLoader.done.has(index)||pageLoader.pending.has(index))continue;
+    attachPageImage(figure,figure.dataset.pageUrl,figure.dataset.pageMirror,index);
+    budget-=1;
+  }
+  updateReaderStatus();
+}
+
+function updateReaderStatus(){
+  const badge=document.querySelector('[data-reader-status]');
+  if(!badge)return;
+  const total=document.querySelectorAll('[data-reader-page]').length;
+  const failed=pageLoader.failed.size;
+  badge.textContent=failed?`${failed} из ${total} страниц не загрузились`:`Загружаем страницы… ${pageLoader.done.size} / ${total}`;
+  badge.hidden=pageLoader.done.size>=total;
+}
+
+
+function bindPageImages(){
+  const view=document.querySelector('[data-reader-scroll]');
+  if(!view)return;
+  const chapterId=state.reader.chapter?.id||'';
+  if(pageLoader.chapterId!==chapterId){
+    pageLoader={chapterId,done:new Set(),failed:new Set(),pending:new Set()};
+    releasePageImages();
+  }
+  view.addEventListener('scroll',()=>{if(!pageLoader.frame)pageLoader.frame=requestAnimationFrame(()=>{pageLoader.frame=0;pumpPageImages();});},{passive:true});
+  // A tap on a failed page retries it.
+  view.addEventListener('click',event=>{
+    const figure=event.target.closest('[data-reader-page].page-failed');
+    if(!figure)return;
+    const index=Number(figure.dataset.readerPage);
+    figure.classList.remove('page-failed');
+    figure.dataset.mirrorTried='';
+    pageLoader.failed.delete(index);
+    attachPageImage(figure,figure.dataset.pageUrl,figure.dataset.pageMirror,index);
+  });
+  pumpPageImages();
 }
 
 function bindReaderScroll(){
@@ -679,12 +791,13 @@ function readerScreen(item){
       <button class="reader-round" data-reader-close aria-label="Закрыть читалку">${icon('back',20)}</button>
       <button class="reader-chip" data-reader-chapters aria-haspopup="dialog" aria-expanded="${Boolean(state.readerPanels?.chapters)}">${icon('book',16)} <b>${esc(chapter?.number||'—')}</b> ${icon('chevron',14)}</button>
       <button class="reader-round" data-reader-settings aria-label="Настройки чтения" aria-haspopup="dialog" aria-expanded="${Boolean(state.readerPanels?.settings)}">${icon('sliders',20)}</button>
-    </header>`;
+    </header>
+    <span class="reader-status" data-reader-status hidden></span>`;
   const body = reader.loading
     ? `<div class="reader-loading"><span class="loader"></span><b>Открываем главу ${esc(chapter?.number||'')}</b><small>MangaDex отдаёт страницы напрямую в читалку</small></div>`
     : reader.error
       ? `<div class="reader-error"><b>${esc(reader.error)}</b><div class="reader-error-actions"><button class="secondary-btn small" data-reader-retry>Повторить</button><button class="secondary-btn small" data-reader-close>Закрыть</button></div></div>`
-      : `<div class="reader-scroll" data-reader-scroll tabindex="0">${pages.map((entry,index)=>`<img src="${esc(readerPageUrl(entry))}" data-reader-page="${index}" data-fallback="${esc(entry?.fallback||'')}" alt="Страница ${index+1}" loading="${index<4?'eager':'lazy'}" decoding="async" class="reader-img zoom-${zoom==='Оригинал'?'original':zoom==='По ширине'?'width':'height'}" onerror="this.dataset.failed='1';const f=this.dataset.fallback;if(f&&this.src!==f){this.src=f;}"/>`).join('')}
+      : `<div class="reader-scroll zoom-${zoom==='Оригинал'?'original':zoom==='По ширине'?'width':'height'}" data-reader-scroll tabindex="0">${pages.map((entry,index)=>`<div class="reader-page" data-reader-page="${index}" data-page-url="${esc(readerPageUrl(entry))}" data-page-mirror="${esc(entry?.fallback||'')}" style="--page-ratio:${esc(entry?.ratio||'0.7')}"><span class="reader-page-hint">Страница ${index+1}</span></div>`).join('')}
         <div class="reader-end"><span class="reader-end-text">${hasNext?'Конец главы':'Конец манги'}</span>${hasNext?`<button class="primary-btn" data-reader-chapter="${reader.chapterIndex+1}">Следующая глава ${icon('chevron',16)}</button>`:'<button class="secondary-btn" data-reader-close>Закрыть</button>'}</div>
       </div>`;
   const footer=`<footer class="reader-bottom" ${chrome?'':'hidden'}>
