@@ -13,6 +13,7 @@ import { readCatalogCache, writeCatalogCache, describeCatalogCache, clearCatalog
 import { searchManga, fetchMangaTitle, fetchChapterPages, pageFallbackUrl, fetchMangaTags, IMAGE_REFERER, MANGA_UA } from './remanga.js';
 import { TAG_GROUP_LABELS, tagLabel, COLOR_OPTIONS, FORMAT_OPTIONS, mangaFiltersActive, mangaFilterSummary, applyLocalMangaFilters, colorTagIds } from './manga-filters.js';
 import { resolvePageImage, releasePageImages } from './page-images.js';
+import { choosePlaybackPath, mediaErrorMessage, mseSupported } from './player-strategy.js';
 import { loadRustCore, filterCards } from './rust-core.js';
 import { connectVk, disconnectVk, getVkAccessToken, refreshVkAccessToken, initializeVkAuth, isVkConnected } from './vk-auth.js';
 import { App as CapacitorApp } from '@capacitor/app';
@@ -1209,7 +1210,14 @@ async function playStreamViaHls(url,{startAt=0}={}){
     activeHls.on(Hls.Events.ERROR,(_event,data)=>{
       if(!data||!data.fatal)return;
       if(data.type===Hls.ErrorTypes.NETWORK_ERROR&&networkRetries<2){networkRetries+=1;activeHls.startLoad();return;}
-      fail('Поток не открылся. Попробуйте другую серию или откройте официальный источник ниже.');
+      // The reason matters: "не открылся" without detail was unactionable.
+      const details=data.details?` (${data.details})`:'';
+      const reason=data.type===Hls.ErrorTypes.NETWORK_ERROR
+        ? 'сеть/CDN не отдал манифест или сегменты'
+        : data.type===Hls.ErrorTypes.MEDIA_ERROR
+          ? 'устройство не приняло поток (кодек/контейнер)'
+          : 'неизвестная ошибка потока';
+      fail(`Поток не открылся: ${reason}${details}. Попробуйте другую серию или источник ниже.`);
     });
     bindPlayerProgress(state.modal?.item);
   }catch(error){fail(`Не удалось запустить видео: ${error.message||'ошибка'}`);}
@@ -1285,13 +1293,16 @@ async function playStream(url, { title='', startAt=0 } = {}) {
   if(!url){showError('Ссылка на видео не найдена.');return;}
   state.player={...state.player,status:'loading',error:'',embedUrl:''};
   render();
-  const isHls=/\.m3u8(?:$|[?#])/i.test(url);
-  // Android WebView (and iOS Safari) can play HLS natively. Preferring the
-  // native path avoids any CORS requirement on the CDN, which hls.js would
-  // hit when fetching segments through XHR.
+  // AniLibria URLs end with a query string (`...aa675.m3u8?countryIso=RU`) and
+  // older links carry no extension at all, so HLS is detected by content, not
+  // only by `.m3u8` in the path.
+  const isHls=/\.m3u8(?:$|[?#])/i.test(url)||/\/media\/ts\//.test(url);
   const nativeHls=Boolean(video.canPlayType?.('application/vnd.apple.mpegurl'));
+  const path=choosePlaybackPath({isHls,mseSupported:mseSupported(),nativeHls});
   try{
-    if(isHls&&nativeHls){
+    if(path==='hlsjs'){
+      await playStreamViaHls(url,{startAt});
+    } else if(path==='native-hls'){
       video.src=url;video.load();
       if(startAt>2)video.currentTime=startAt;
       video.play().catch(()=>{});
@@ -1301,18 +1312,36 @@ async function playStream(url, { title='', startAt=0 } = {}) {
         // Native path failed — retry through hls.js below.
         playStreamViaHls(url,{startAt});
       },{once:true});
-      return;
-    }
-    if(isHls){
-      await playStreamViaHls(url,{startAt});
+      watchStall();
     } else {
       video.src=url;video.load();
       if(startAt>2)video.currentTime=startAt;
       video.play().catch(()=>{});
       state.player={...state.player,status:'ready'};render();
+      watchStall();
     }
     bindPlayerProgress(state.modal?.item);
   }catch(error){showError(`Не удалось запустить видео: ${error.message||'ошибка'}`);}
+}
+
+/**
+ * Turns a silent stall into a readable message.
+ *
+ * A WebView that never starts playing shows only the browser's broken-video
+ * icon: no text, nothing to act on. If the stream has not produced a single
+ * frame a few seconds after `play()`, the player says why instead.
+ */
+let stallTimer=null;
+function watchStall(){
+  clearTimeout(stallTimer);
+  stallTimer=setTimeout(()=>{
+    const video=getPlayerVideo();
+    if(state.player.status!=='ready'||!video.paused)return;
+    if(video.readyState>=2||video.currentTime>0)return;
+    const code=video.error?.code;
+    state.player={...state.player,status:'error',error:`${mediaErrorMessage(code)} Поток AniLibria не начал воспроизводиться — попробуйте другую серию или источник ниже.`};
+    render();
+  },9000);
 }
 
 /** Prepares in-app playback for an AniLibria title and starts the episode. */
