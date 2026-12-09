@@ -4,6 +4,7 @@ import { APP_VERSION, APP_BUILD, checkForUpdate, installUpdate } from './app-upd
 import { youtubeEmbed, vkEmbed, rutubeEmbed, kodikEmbed, amediaEmbed } from './media-links.js';
 import { buildWatchPlan, nextEpisodeLabel } from './watch-links.js';
 import { fetchRussianTitles } from './localization.js';
+import { resolveCoverImage, nativeCovers, releaseCovers } from './cover-images.js';
 import { readProgress, writeProgress, upsertProgress, removeProgress, resumeLabel, progressPercent } from './progress.js';
 import { fetchTmdbFeed, fetchTmdbTitle } from './tmdb.js';
 import { fetchAnilibriaTitle, findAnilibriaMatches, rankMatches, isSameStory } from './anilibria.js';
@@ -91,7 +92,7 @@ function card(item, i=0) {
   const episodes=episodeAvailability(item);
   const title=item.russianTitle||item.title;
   return `<article class="poster-card ${hidden?'adult-blur':''}" data-open="${esc(item.id)}" style="--order:${i}">
-    <div class="poster-art ${item.isAdult?'adult-poster':''}">${image?`<img class="cover-image" src="${esc(image)}" alt="Обложка: ${esc(title)}" loading="lazy" referrerpolicy="no-referrer" data-cover-fallbacks="${esc((item.coverFallbacks||[]).join('|'))}" onerror="const list=(this.dataset.coverFallbacks||'').split('|').filter(Boolean);const next=list.shift();if(next&&next!==this.src){this.dataset.coverFallbacks=list.join('|');this.src=next;}else{this.closest('.poster-art').classList.add('cover-failed');this.remove();}">`:`<span class="cover-placeholder">${icon(item.type==='Аниме'||item.mediaType==='VIDEO'?'play':'book',34)}</span>`}
+    <div class="poster-art ${item.isAdult?'adult-poster':''}">${image?`<img class="cover-image lazily-loaded" src="${nativeCovers()?'':esc(image)}" ${nativeCovers()?`data-cover-src="${esc(image)}"`:''} alt="Обложка: ${esc(title)}" loading="lazy" referrerpolicy="no-referrer" data-cover-fallbacks="${esc((item.coverFallbacks||[]).join('|'))}">`:`<span class="cover-placeholder">${icon(item.type==='Аниме'||item.mediaType==='VIDEO'?'play':'book',34)}</span>`}
       <span class="card-label ${item.isAdult?'adult-tag':''} ${item.mediaType==='MANGA'&&item.colored?'is-colored':''}">${item.mediaType==='MANGA'&&item.colored?'ЦВЕТНАЯ · MANGADEX':labelFor(item)}</span>
       ${episodes?`<span class="card-availability" title="Официальные серии/ссылки найдены">${icon('play',11)} ${esc(episodes)}</span>`:''}${tmdbBadge(item)?`<span class="card-provider" title="Официальный стриминг">${tmdbBadge(item)}</span>`:''}
       <button class="save-btn ${saved?'is-saved':''}" data-save="${esc(item.id)}" aria-label="${saved?'Убрать из избранного':'В избранное'}" aria-pressed="${saved}">${icon('heart',17)}</button>
@@ -222,6 +223,7 @@ function render() {
         <div class="pi-foot"><button class="text-link" data-float>${state.modal?'Закрепить в окне':'Открыть плеер'}</button></div>
       </div>${state.modal?renderModal():''}</div>`;
   bind();
+  bindCoverImages();
   // The <video> node is created once and moved into the freshly rendered stage:
   // re-creating it would orphan the running HLS session, so the stream played in
   // a detached element and the user saw a player that never started.
@@ -924,6 +926,56 @@ function attachPageImage(figure,url,mirror,index){
   resolvePageImage(url,{headers:{Referer:IMAGE_REFERER,'User-Agent':MANGA_UA}})
     .then(src=>{ if(image.src!==src)image.src=src; })
     .catch(()=>image.onerror());
+}
+
+
+/**
+ * Fills every catalogue card with a cover that actually displays.
+ *
+ * Two reasons the grid used to show only the first few posters:
+ *   • `onerror` was an inline handler, which the WebView's CSP silently drops,
+ *     so a rejected cover never advanced to its fallback URL;
+ *   • in the APK a poster host answers a bare <img> request with 403 (no
+ *     Referer), and only a few images were already in the HTTP cache.
+ * Here covers are bound lazily (a card outside the viewport is not downloaded
+ * yet) and, in the APK, fetched natively with the host's own Referer.
+ */
+let coverObserver=null;
+let coverObserverRoot=null;
+function bindCoverImages(){
+  const images=[...document.querySelectorAll('img[data-cover-src]:not([data-cover-bound])')];
+  if(!images.length)return;
+  const load=img=>{
+    img.dataset.coverBound='1';
+    const original=img.dataset.coverSrc||'';
+    const fallbacks=(img.dataset.coverFallbacks||'').split('|').filter(Boolean);
+    const candidates=[original,...fallbacks].filter((url,index,list)=>url&&list.indexOf(url)===index);
+    let index=0;
+    const attempt=()=>{
+      const url=candidates[index++];
+      if(!url){img.closest('.poster-art')?.classList.add('cover-failed');img.remove();return;}
+      resolveCoverImage(url).then(src=>{img.src=src;img.dataset.coverActive=url;})
+        .catch(()=>attempt());
+    };
+    img.addEventListener('error',attempt);
+    attempt();
+  };
+  if(!nativeCovers()){images.forEach(load);return;}
+  if(!('IntersectionObserver' in window)){images.forEach(load);return;}
+  if(coverObserverRoot!==undefined&&coverObserverRoot!==document.body){
+    coverObserver?.disconnect();
+    coverObserver=null;
+  }
+  coverObserver ||= new IntersectionObserver(entries=>{
+    for(const entry of entries){
+      if(!entry.isIntersecting)continue;
+      coverObserver.unobserve(entry.target);
+      load(entry.target);
+    }
+  },{rootMargin:'300px'});
+  // The grid scrolls with the page, not inside a container, so the viewport is
+  // the right root; `root === null` means exactly that.
+  images.forEach(img=>coverObserver.observe(img));
 }
 
 function pumpPageImages(){
