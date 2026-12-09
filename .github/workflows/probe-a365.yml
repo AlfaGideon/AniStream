@@ -1,0 +1,17 @@
+name: Probe anime365
+on:
+  push:
+    branches: [arena/873c673a-anistream]
+    paths: ['probe-a365.mjs']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with: { node-version: '20' }
+      - run: node probe-a365.mjs
+        continue-on-error: true
