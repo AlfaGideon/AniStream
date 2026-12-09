@@ -21,7 +21,7 @@ const state = {
   error: '', warning: '', hasNext: false, pageNum: 1, sources: [], sourceHealth: [], requestId: 0,
   providerLinks: [], providerStatus: 'idle', player: { itemId: '', episodeIndex: 0, source: '', status: 'idle', error: '', title: '', qualities: [] }, fallbackEpisodes: [], providerError: '', providerEmbed: null, vkSearchOpen: false, vkConnected: false, vkAuthStatus: '', updateCheck: null, russianTitles: new Map(), progress: [], tmdb: { region: 'RU', items: [], available: false, loading: false, generatedAt: '' }, tmdbProviders: new Map(),
   reader: { itemId: '', pages: [], index: 0, loading: false, error: '' },
-  settings: { autoplay: false, quality: 'Авто', theme: 'Тёмная', blur: true, notifications: true, youtubeApiKey: '', region: 'RU', playableOnly: true, cacheFirst: true, floatingPlayer: true, rememberPosition: true, readerRtl: false, readerZoom: 'По высоте' }, settingsTab: 'general', catalogCacheInfo: '',
+  settings: { autoplay: false, quality: 'Авто', theme: 'Тёмная', blur: true, notifications: true, youtubeApiKey: '', region: 'RU', playableOnly: true, cacheFirst: true, floatingPlayer: true, rememberPosition: true, readerRtl: false, readerZoom: 'По ширине' }, settingsTab: 'general', catalogCacheInfo: '', readerPanels: null, readerTheme: 'dark',
 };
 const app = document.querySelector('#app');
 const STORE = { saved: 'anistream-saved-v2', adult: 'anistream-adult-enabled', settings: 'anistream-settings-v2' };
@@ -31,6 +31,7 @@ try {
   state.adult = localStorage.getItem(STORE.adult) === 'true';
   state.settings = { ...state.settings, ...JSON.parse(localStorage.getItem(STORE.settings) || '{}') };
 } catch { /* Use defaults when local storage is unavailable or malformed. */ }
+loadReaderTheme();
 if (Object.hasOwn(state.settings,'vkAccessToken')) {
   delete state.settings.vkAccessToken;
   try { localStorage.setItem(STORE.settings,JSON.stringify(state.settings)); } catch { /* credentials are not retained in plain settings */ }
@@ -282,6 +283,7 @@ function settingsSectionBody() {
 function renderModal() {
   const m=state.modal;
   if (!m) return '';
+  if (m.type==='reader') return readerScreen(m.item);
   if (m.type==='filters') {
     const genreLabels={Action:'Экшен',Adventure:'Приключения',Comedy:'Комедия',Drama:'Драма',Fantasy:'Фэнтези',Horror:'Ужасы',Mystery:'Детектив',Romance:'Романтика','Sci-Fi':'Фантастика','Slice of Life':'Повседневность',Sports:'Спорт',Supernatural:'Сверхъестественное',Thriller:'Триллер',Psychological:'Психология',Mecha:'Меха',Music:'Музыка',Historical:'Историческое',School:'Школа',Magic:'Магия'};
     const known=['Action','Adventure','Comedy','Drama','Fantasy','Horror','Mystery','Romance','Sci-Fi','Slice of Life','Sports','Supernatural','Thriller','Psychological','Mecha','Music','Historical','School','Magic'];
@@ -332,7 +334,6 @@ function renderModal() {
       ${isVideoResult?'':`${sourceLine}${controls}${playerState}`}
       ${isMangaCard?'':`<div class="owned-player"><div id="player-stage" class="player-stage"></div><div id="media-embed" class="media-embed" ${(t.videoEmbedUrl||embedUrl)?'style="display:block"':''}>${(embedUrl||t.videoEmbedUrl)?`<iframe src="${esc(safeUrl(embedUrl||t.videoEmbedUrl))}" title="${esc(t.title)}" allow="autoplay; encrypted-media; picture-in-picture; fullscreen" allowfullscreen referrerpolicy="strict-origin-when-cross-origin"></iframe>`:''}</div>${inApp?'':`<div class="owned-player-empty ${(t.videoEmbedUrl||embedUrl)?'is-hidden':''}"><span>${icon('play',28)}</span><b>${isVideoResult?'Видео-карточка':'Плеер AniStream'}</b><small>${isVideoResult?'Открой карточку, чтобы воспроизвести видео внутри приложения':'Выбери серию выше, если она доступна, или открой источник'}</small></div>`}</div>`}
       ${fallbackSection}${officialSection}${platformSection}
-      ${t.mediaType==='MANGA'?mangaReader(t):''}
       </section></div>`;
   }
   if (m.type==='trailer') {
@@ -360,8 +361,10 @@ loadRustCore().catch(()=>{});
   document.querySelectorAll('[data-watch]').forEach(el=>el.addEventListener('click',e=>{e.stopPropagation();const item=findItem(el.dataset.watch);if(item){
     // Manga and light novels open the built-in reader, never the video player.
     if(item.mediaType==='MANGA'){
-      state.modal={type:'watch',item};state.player={itemId:item.id,episodeIndex:0,source:'',status:'idle',error:'',title:'',qualities:[]};
-      state.reader={itemId:item.id,chapters:item.chapters||[],chapterIndex:findChapterIndex(item),pages:[],index:0,loading:!item.chapters?.length,error:'',title:item.title};
+      state.player={itemId:item.id,episodeIndex:0,source:'',status:'idle',error:'',title:'',qualities:[]};
+      state.reader={itemId:item.id,chapters:item.chapters||[],chapterIndex:findChapterIndex(item),pages:[],index:0,loading:!item.chapters?.length,error:'',title:item.title,chrome:true};
+      state.modal={type:'reader',item};
+      state.readerPanels=null;
       render();
       if(item.chapters?.length)openMangaChapter(item,findChapterIndex(item));else loadMangaChapters(item);
       return;
@@ -447,7 +450,7 @@ loadRustCore().catch(()=>{});
   });
   document.querySelectorAll('[data-adult]').forEach(el=>el.addEventListener('click',()=>{if(state.adult){state.adult=false;localStorage.setItem(STORE.adult,'false');if(state.filter==='18+')state.filter='Все';state.modal=null;loadCatalog(true);}else{state.pendingFilter='18+';state.modal={type:'age'};render();}}));
   document.querySelector('[data-confirm-age]')?.addEventListener('click',()=>{state.adult=true;localStorage.setItem(STORE.adult,'true');state.filter=state.pendingFilter||'18+';state.sourceFilter='Все источники';state.page='catalog';state.modal=null;loadCatalog(true);});
-  document.querySelectorAll('[data-close]').forEach(el=>el.addEventListener('click',()=>{state.modal=null;if(!state.player.floating)stopPlayback();render();}));
+  document.querySelectorAll('[data-close]').forEach(el=>el.addEventListener('click',()=>{state.modal=null;state.readerPanels=null;if(!state.player.floating)stopPlayback();render();}));
   document.querySelectorAll('[data-dismiss]').forEach(el=>el.addEventListener('click',e=>{if(e.target===el){state.modal=null;if(!state.player.floating)stopPlayback();render();}}));
   document.querySelectorAll('[data-toggle]').forEach(el=>el.addEventListener('click',()=>{const key=el.dataset.toggle;state.settings[key]=!state.settings[key];saveSettings();render();}));
   document.querySelectorAll('[data-setting]').forEach(el=>el.addEventListener('change',()=>{state.settings[el.dataset.setting]=el.value;saveSettings();if(el.dataset.setting==='theme')applyTheme();if(el.dataset.setting==='region'){state.tmdbProviders.clear();state.modal=null;loadTmdbFeed();}render();}));
@@ -476,6 +479,43 @@ loadRustCore().catch(()=>{});
     if(el.dataset.readerReload||!item.chapters?.length)loadMangaChapters(item);
     else openMangaChapter(item,state.reader.chapterIndex||0);
   }));
+  document.querySelectorAll('[data-reader-close]').forEach(el=>el.addEventListener('click',()=>{
+    state.modal=null;
+    state.readerPanels=null;
+    state.reader={...state.reader,pages:[]};
+    render();
+  }));
+  document.querySelectorAll('[data-reader-settings]').forEach(el=>el.addEventListener('click',e=>{
+    e.stopPropagation();
+    state.readerPanels=state.readerPanels?.settings?null:{settings:true};
+    render();
+  }));
+  document.querySelectorAll('[data-reader-chapters]').forEach(el=>el.addEventListener('click',e=>{
+    e.stopPropagation();
+    state.readerPanels=state.readerPanels?.chapters?null:{chapters:true};
+    render();
+  }));
+  document.querySelectorAll('[data-reader-zoom]').forEach(el=>el.addEventListener('click',()=>{
+    state.settings.readerZoom=el.dataset.readerZoom;saveSettings();render();
+  }));
+  document.querySelectorAll('[data-reader-order]').forEach(el=>el.addEventListener('click',()=>{
+    state.settings.readerRtl=el.dataset.readerOrder==='rtl';saveSettings();render();
+  }));
+  document.querySelectorAll('[data-reader-theme]').forEach(el=>el.addEventListener('click',()=>{
+    state.readerTheme=el.dataset.readerTheme==='light'?'light':'dark';
+    saveReaderTheme();
+    render();
+  }));
+  document.querySelector('[data-reader-panel-close]')?.addEventListener('click',e=>{
+    e.stopPropagation();
+    state.readerPanels=null;
+    render();
+  });
+  // A tap on the pages toggles the floating chrome, like the reference reader.
+  document.querySelector('[data-reader-scroll]')?.addEventListener('click',e=>{
+    if(e.target.closest('button,a,input,label'))return;
+    toggleReaderChrome();
+  });
   const readerView=document.querySelector('[data-reader-view]');
   readerView?.addEventListener('keydown',e=>{
     if(e.key==='ArrowRight'){e.preventDefault();stepReader(state.settings.readerRtl?-1:1);}
@@ -515,6 +555,21 @@ loadRustCore().catch(()=>{});
  * screen. This follows the scroll: it updates the counter, the progress bar and
  * remembers the position, so reopening a chapter returns to the same place.
  */
+/**
+ * Hides/shows the floating controls without re-rendering the strip: a full
+ * re-render would rebuild the images and lose the scroll position.
+ */
+function toggleReaderChrome(){
+  const screen=document.querySelector('[data-reader-view]');
+  if(!screen)return;
+  const hidden=screen.classList.toggle('chrome-off');
+  screen.classList.toggle('chrome-on',!hidden);
+  state.reader.chrome=!hidden;
+  screen.querySelectorAll('.reader-top,.reader-bottom').forEach(el=>{
+    if(hidden)el.setAttribute('hidden','');else el.removeAttribute('hidden');
+  });
+}
+
 function bindReaderScroll(){
   const view=document.querySelector('[data-reader-scroll]');
   if(!view)return;
@@ -527,7 +582,9 @@ function bindReaderScroll(){
     const figures=view.querySelectorAll('[data-reader-page]');
     let current=0;
     const middle=view.scrollTop+view.clientHeight*0.4;
-    figures.forEach((figure,index)=>{if(figure.offsetTop<=middle)current=index;});
+    // Pages that have not decoded yet have no height, so they must not push the
+    // counter to the end of the chapter while the strip is still empty.
+    figures.forEach((figure,index)=>{if(figure.offsetHeight&&figure.offsetTop<=middle)current=index;});
     state.reader.index=Math.min(total-1,current);
     if(counter)counter.textContent=`${current+1} / ${total}`;
     if(bar){
@@ -582,7 +639,9 @@ function stepReader(delta){
 async function openMangaChapter(item, chapterIndex=0) {
   const chapter=(item.chapters||[])[chapterIndex];
   if(!chapter){state.reader={...state.reader,error:'У этого тайтла нет глав с доступными страницами.'};render();return;}
-  state.reader={itemId:item.id,chapterIndex,chapter,chapters:item.chapters||[],pages:[],index:0,loading:true,error:'',title:item.title};
+  state.reader={itemId:item.id,chapterIndex,chapter,chapters:item.chapters||[],pages:[],index:0,loading:true,error:'',title:item.title,chrome:true};
+  // The reader is its own full-screen screen, never a block inside the video modal.
+  state.modal={type:'reader',item};
   render();
   try {
     const result=await fetchChapterPages(chapter.id);
@@ -590,7 +649,7 @@ async function openMangaChapter(item, chapterIndex=0) {
     if(!result.pages.length)throw new Error('MangaDex не вернул страницы для этой главы');
     // MangaDex serves pages from a Node host that can be down; the same files
     // live on uploads.mangadex.org. Keep the mirror for the <img> fallback.
-    const pages=result.pages.map(page=>({...page,fallback:page.fallback||pageFallbackUrl(page)}));
+    const pages=result.pages.map((page,index)=>({...page,index,fallback:page.fallback||pageFallbackUrl(page)}));
     state.reader={...state.reader,pages,baseUrl:result.baseUrl,loading:false,error:''};
     saveProgressEntry(item.id,{episode:Number(chapter.number)||chapterIndex+1,chapter:chapter.number});
   } catch(error) {
@@ -599,57 +658,67 @@ async function openMangaChapter(item, chapterIndex=0) {
   render();
 }
 
-function readerPageUrl(page) { return safeUrl(page?.url) || pageFallbackUrl(page); }
-
-function mangaReaderView() {
+/**
+ * Full-screen reader: the chapter is one continuous strip of pages on a black
+ * canvas, exactly like a native manga/webtoon reader. Controls float above it
+ * and hide on a tap, so reading is just scrolling. Nothing of the catalogue or
+ * the video player is visible behind it.
+ */
+function readerScreen(item){
   const reader=state.reader;
   const pages=reader.pages||[];
-  const chapters=reader.chapters||[];
   const chapter=reader.chapter||null;
+  const chapters=reader.chapters||[];
+  const chrome=reader.chrome!==false;
   const hasPrev=reader.chapterIndex>0;
   const hasNext=reader.chapterIndex<chapters.length-1;
   const zoom=state.settings.readerZoom||'По ширине';
   const rtl=Boolean(state.settings.readerRtl);
-  const progress=pages.length?`${(reader.index||0)+1} / ${pages.length}`:'';
-  if(reader.loading)return `<section class="manga-reader"><div class="reader-loading"><span class="loader"></span><b>Открываем главу ${esc(chapter?.number||'')}</b><small>MangaDex отдаёт страницы напрямую в читалку</small></div></section>`;
-  if(reader.error)return `<section class="manga-reader"><div class="reader-error"><b>${esc(reader.error)}</b><div class="reader-error-actions"><button class="secondary-btn small" data-reader-retry>Повторить</button>${hasNext?`<button class="secondary-btn small" data-reader-chapter="${reader.chapterIndex+1}">Следующая глава ${icon('chevron',14)}</button>`:''}</div></div></section>`;
-  if(!pages.length)return '';
-  // One continuous column of pages, like any manga reader: the whole chapter is
-  // in the DOM and scrolls, instead of showing a single page at a time.
-  const strip=pages.map((entry,index)=>`<figure class="reader-page" data-reader-page="${index}"><img src="${esc(readerPageUrl(entry))}" data-fallback="${esc(entry?.fallback||'')}" alt="Страница ${index+1}" loading="${index<4?'eager':'lazy'}" decoding="async" class="reader-img zoom-${zoom==='Оригинал'?'original':zoom==='По ширине'?'width':'height'}" onerror="this.dataset.failed='1';const f=this.dataset.fallback;if(f&&this.src!==f){this.src=f;}"/><figcaption class="reader-page-number">${index+1}</figcaption></figure>`).join('');
-  return `<section class="manga-reader reader-strip-mode ${rtl?'rtl':''}" data-reader-view tabindex="0">
-    <div class="reader-toolbar">
-      <button class="text-link" data-reader-chapter="${reader.chapterIndex-1}" ${hasPrev?'':'disabled'}>${icon('back',15)} Глава</button>
-      <span class="reader-heading">${esc(reader.title||'')}${chapter?.number?` · глава ${esc(chapter.number)}`:''}</span>
-      <button class="text-link" data-reader-chapter="${reader.chapterIndex+1}" ${hasNext?'':'disabled'}>Глава ${icon('chevron',15)}</button>
-    </div>
-    <div class="reader-scroll" data-reader-scroll>${strip}
-      <div class="reader-end">${hasNext?`<button class="primary-btn" data-reader-chapter="${reader.chapterIndex+1}">Следующая глава ${icon('chevron',16)}</button>`:'<span>Конец главы</span>'}</div>
-    </div>
-    <div class="reader-progress-bar"><span data-reader-progress></span></div>
-    <div class="reader-controls">
-      <button class="secondary-btn small" data-reader-chapter="${reader.chapterIndex-1}" ${hasPrev?'':'disabled'}>${icon('back',15)}</button>
-      <span class="reader-page-count" data-reader-counter>${progress}${chapter?.group?` · ${esc(chapter.group)}`:''}${chapter?.language?` · ${esc(chapter.language.toUpperCase())}`:''}</span>
-      <button class="secondary-btn small" data-reader-chapter="${reader.chapterIndex+1}" ${hasNext?'':'disabled'}>${icon('chevron',15)}</button>
-    </div>
-  </section>`;
+  const title=esc(item.russianTitle||item.title||'');
+  const head=`<header class="reader-top" ${chrome?'':'hidden'}>
+      <button class="reader-round" data-reader-close aria-label="Закрыть читалку">${icon('back',20)}</button>
+      <button class="reader-chip" data-reader-chapters aria-haspopup="dialog" aria-expanded="${Boolean(state.readerPanels?.chapters)}">${icon('book',16)} <b>${esc(chapter?.number||'—')}</b> ${icon('chevron',14)}</button>
+      <button class="reader-round" data-reader-settings aria-label="Настройки чтения" aria-haspopup="dialog" aria-expanded="${Boolean(state.readerPanels?.settings)}">${icon('sliders',20)}</button>
+    </header>`;
+  const body = reader.loading
+    ? `<div class="reader-loading"><span class="loader"></span><b>Открываем главу ${esc(chapter?.number||'')}</b><small>MangaDex отдаёт страницы напрямую в читалку</small></div>`
+    : reader.error
+      ? `<div class="reader-error"><b>${esc(reader.error)}</b><div class="reader-error-actions"><button class="secondary-btn small" data-reader-retry>Повторить</button><button class="secondary-btn small" data-reader-close>Закрыть</button></div></div>`
+      : `<div class="reader-scroll" data-reader-scroll tabindex="0">${pages.map((entry,index)=>`<img src="${esc(readerPageUrl(entry))}" data-reader-page="${index}" data-fallback="${esc(entry?.fallback||'')}" alt="Страница ${index+1}" loading="${index<4?'eager':'lazy'}" decoding="async" class="reader-img zoom-${zoom==='Оригинал'?'original':zoom==='По ширине'?'width':'height'}" onerror="this.dataset.failed='1';const f=this.dataset.fallback;if(f&&this.src!==f){this.src=f;}"/>`).join('')}
+        <div class="reader-end"><span class="reader-end-text">${hasNext?'Конец главы':'Конец манги'}</span>${hasNext?`<button class="primary-btn" data-reader-chapter="${reader.chapterIndex+1}">Следующая глава ${icon('chevron',16)}</button>`:'<button class="secondary-btn" data-reader-close>Закрыть</button>'}</div>
+      </div>`;
+  const footer=`<footer class="reader-bottom" ${chrome?'':'hidden'}>
+      <button class="reader-round" data-reader-chapter="${reader.chapterIndex-1}" ${hasPrev?'':'disabled'} aria-label="Предыдущая глава">${icon('chevron',20)}</button>
+      <span class="reader-pagebar"><span data-reader-progress></span></span>
+      <span class="reader-counter" data-reader-counter>${pages.length?`1 / ${pages.length}`:''}</span>
+      <button class="reader-round" data-reader-chapter="${reader.chapterIndex+1}" ${hasNext?'':'disabled'} aria-label="Следующая глава">${icon('chevron',20)}</button>
+    </footer>`;
+  const chapterPanel = state.readerPanels?.chapters ? `<div class="reader-panel" data-reader-panel>
+      <div class="reader-panel-head"><span class="modal-overline">ГЛАВЫ · MANGADEX</span><small>${chapters.length} ${chapters.length===1?'глава':'глав'}</small><button class="close-btn" data-reader-panel-close aria-label="Закрыть">${icon('close',16)}</button></div>
+      <div class="chapter-grid">${chapters.map((entry,index)=>`<button class="episode-chip chapter-chip ${index===reader.chapterIndex?'selected':''}" data-reader-chapter="${index}"><span>${esc(entry.number)}</span><small>${entry.pages} стр · ${esc((entry.language||'').toUpperCase())}</small></button>`).join('')}</div>
+      <label class="secondary-btn small reader-pick">Выбрать файлы<input type="file" accept="image/*,.cbz,.zip" multiple data-reader-files></label>
+    </div>` : '';
+  const settingsPanel = state.readerPanels?.settings ? (()=>{
+    const dark=state.readerTheme!=='light';
+    return `<div class="reader-panel reader-settings" data-reader-panel>
+      <div class="reader-panel-head"><span class="modal-overline">НАСТРОЙКИ ЧТЕНИЯ</span><button class="close-btn" data-reader-panel-close aria-label="Закрыть">${icon('close',16)}</button></div>
+      <div class="reader-setting"><b>Масштаб страницы</b><div class="reader-segment">${['По ширине','По высоте','Оригинал'].map(value=>`<button class="${zoom===value?'selected':''}" data-reader-zoom="${value}">${value}</button>`).join('')}</div></div>
+      <div class="reader-setting"><b>Порядок страниц</b><div class="reader-segment"><button class="${rtl?'':'selected'}" data-reader-order="ltr">Слева направо</button><button class="${rtl?'selected':''}" data-reader-order="rtl">Справа налево</button></div></div>
+      <div class="reader-setting"><b>Фон</b><div class="reader-segment"><button class="${dark?'selected':''}" data-reader-theme="dark">Тёмный</button><button class="${dark?'':'selected'}" data-reader-theme="light">Светлый</button></div></div>
+      <button class="text-link" data-reader-chapters>Все главы (${esc(chapter?.number||'—')} из ${chapters.length})</button>
+    </div>`;
+  })() : '';
+  return `<div class="reader-screen ${chrome?'chrome-on':'chrome-off'} ${rtl?'rtl':''}" data-reader-view data-reader-canvas="${state.readerTheme==='light'?'light':'dark'}" tabindex="0">
+    ${head}${body}${footer}${chapterPanel}${settingsPanel}
+  </div>`;
 }
 
-/** Reader block for a manga/light novel card inside the "watch" modal. */
-function mangaReader(item) {
-  const reader=state.reader;
-  const chapters=item.chapters||[];
-  const local=`<section class="local-reader"><div class="reader-local-head"><span class="modal-overline">СВОИ ФАЙЛЫ</span><small>CBZ / ZIP / изображения · обрабатываются на устройстве</small></div><label class="secondary-btn small reader-pick">Выбрать файлы<input type="file" accept="image/*,.cbz,.zip" multiple data-reader-files></label></section>`;
-  if(!chapters.length){
-    const loading=reader.loading&&reader.itemId===item.id;
-    return `${loading?`<section class="manga-reader"><div class="reader-loading"><span class="loader"></span><b>Ищем главы в MangaDex…</b><small>Русский перевод в приоритете, затем английский</small></div></section>`:`<section class="manga-reader"><div class="reader-error"><b>${esc(reader.error||(item.readable?'Главы ещё загружаются':'У этого тайтла нет глав на русском или английском'))}</b>${reader.error?'<button class="secondary-btn small" data-reader-reload>Повторить</button>':''}</div></section>`}${local}`;
-  }
-  const currentIndex=reader.itemId===item.id?reader.chapterIndex:0;
-  return `${mangaReaderView()}
-    <section class="chapter-list"><div class="reader-chapter-head"><span class="modal-overline">ГЛАВЫ · MANGADEX</span><small>${chapters.length} ${chapters.length===1?'глава':'глав'} · нажми, чтобы читать внутри приложения</small></div>
-      <div class="chapter-grid">${chapters.map((chapter,index)=>`<button class="episode-chip chapter-chip ${index===currentIndex&&reader.itemId===item.id?'selected':''}" data-reader-chapter="${index}"><span>${esc(chapter.number)}</span><small>${chapter.pages} стр · ${esc(chapter.language.toUpperCase())}</small></button>`).join('')}</div>
-    </section>${local}`;
-}
+const READER_THEME_KEY='anistream-reader-theme-v1';
+function saveReaderTheme(){try{localStorage.setItem(READER_THEME_KEY,state.readerTheme);}catch{}}
+function loadReaderTheme(){try{const value=localStorage.getItem(READER_THEME_KEY);if(value==='light'||value==='dark')state.readerTheme=value;}catch{}}
+
+function readerPageUrl(page) { return safeUrl(page?.url) || pageFallbackUrl(page); }
+
 async function loadLocalManga(event) {
   const files=Array.from(event.target.files||[]);
   if(!files.length)return;
@@ -1034,7 +1103,8 @@ async function loadMangaChapters(item){
     if(target){target.chapters=full.chapters;target.episodeList=full.episodeList;target.readable=full.readable;if(!target.description||target.description.length<40)target.description=full.description;}
     state.reader={...state.reader,chapters:full.chapters,loading:false,error:full.chapters.length?'':'У тайтла нет глав на русском или английском языке.'};
     render();
-    if(full.chapters.length&&state.modal?.type==='watch'&&state.modal.item.id===item.id)await openMangaChapter(findItem(item.id),0);
+    // The reader is its own screen now, so chapters must be picked up there too.
+    if(full.chapters.length&&['watch','reader'].includes(state.modal?.type)&&state.modal.item.id===item.id)await openMangaChapter(findItem(item.id),0);
   } catch(error) {
     state.reader={...state.reader,loading:false,error:`Не удалось получить главы: ${error.message||'ошибка сети'}`};
     render();
