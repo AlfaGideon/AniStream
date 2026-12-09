@@ -27,7 +27,7 @@
 import { createHash, createHmac, pbkdf2Sync } from 'node:crypto';
 import { appendFileSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
-import { dirname, join } from 'node:path';
+import { dirname, join, relative, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 
 const SALT = 'anistream-signing-v1';
@@ -35,7 +35,9 @@ const ITERATIONS = 210000;
 const KEY_BITS = 2048;
 export const ALIAS = 'anistream';
 
-const OUT_KEYSTORE = process.env.SIGNING_KEYSTORE_PATH || 'android/app/anistream-signing.p12';
+// Resolved against the repository root so the path stays valid both for this
+// script (runs from the root) and for Gradle (runs from android/).
+const OUT_KEYSTORE = resolve(process.env.SIGNING_KEYSTORE_PATH || 'android/app/anistream-signing.p12');
 
 /** Trims, lowercases and turns spaces into dashes so typing style cannot split the key. */
 export function normalisePassphrase(raw) {
@@ -332,7 +334,10 @@ function main() {
         `ANISTREAM_KEY_ALIAS=${ALIAS}`,
         `ANISTREAM_KEY_PASSWORD=${passphrase}`,
         `ANISTREAM_KEYSTORE_TYPE=PKCS12`,
+        // Relative to the repository root: Gradle runs from android/, so the
+        // workflow prefixes it with ../ before passing -PsigningStoreFile.
         `ANISTREAM_KEYSTORE_PATH=${OUT_KEYSTORE}`,
+        `ANISTREAM_KEYSTORE_REL=${relative(process.cwd(), OUT_KEYSTORE)}`,
       ].join('\n') + '\n', { mode: 0o600 });
     }
     // The ready flag and the fingerprint have to reach the following steps as
