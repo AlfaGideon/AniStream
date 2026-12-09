@@ -240,14 +240,17 @@ export function fromRustCard(card) {
 export async function fetchAnilibriaTitle(id, { signal, query = '' } = {}) {
   // Without an id the release is located by title, so a freshly loaded card can
   // be checked (and enriched) before the user opens it.
-  if (!Number.isFinite(Number(id)) && String(query || '').trim()) {
+  // An empty/NaN id with a title means "find it by name". Without this guard
+  // Number('') is 0, the id branch was taken and the request went to
+  // /anime/releases/0 — a 404 that looked like a dead source.
+  if ((!Number.isFinite(Number(id)) || Number(id) <= 0) && String(query || '').trim()) {
     const matches = await findAnilibriaMatches(query, { signal });
     const best = rankMatches(matches, query)[0];
     if (!best?.anilibriaId) throw new Error(`AniLibria не нашла «${query}»`);
     return fetchAnilibriaTitle(best.anilibriaId, { signal });
   }
   const numeric = Number(id);
-  if (!Number.isFinite(numeric)) throw new Error('Некорректный id AniLibria');
+  if (!Number.isFinite(numeric) || numeric <= 0) throw new Error('Некорректный id AniLibria');
   const key = `title:${numeric}`;
   return cachedNonEmpty(key, async () => {
     const payload = await call(`/anime/releases/${numeric}`, {}, { signal });
