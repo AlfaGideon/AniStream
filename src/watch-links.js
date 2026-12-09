@@ -21,20 +21,23 @@ const uniqueByUrl = links => {
 export function platformSearches(item, title = item?.title) {
   const query = String(title || '').trim();
   if (!query) return [];
-  const q = encodeURIComponent(query);
+  // No URLs here on purpose: every entry is searched inside the app (see
+  // searchSource in catalog.js), because opening a third-party site from the
+  // title page is exactly what the owner rejected.
   if (item?.mediaType === 'MANGA') return [
-    { name: 'MANGA Plus', url: 'https://mangaplus.shueisha.co.jp/search' },
-    { name: 'BOOK☆WALKER', url: `https://global.bookwalker.jp/search/?word=${q}` },
-    { name: 'Remanga', url: `https://remanga.org/search?query=${q}` },
-    { name: 'VIZ', url: `https://www.viz.com/search?search=${q}` },
+    { name: 'MangaDex', inApp: true },
+    { name: 'Remanga', inApp: false },
+    { name: 'MANGA Plus', inApp: false },
+    { name: 'BOOK☆WALKER', inApp: false },
+    { name: 'VIZ', inApp: false },
   ];
   return [
-    { name: 'RuTube', url: `https://rutube.ru/search/?query=${q}` },
-    { name: 'VK Видео', url: `https://vk.com/video?q=${q}` },
-    { name: 'YouTube', url: `https://www.youtube.com/results?search_query=${q}` },
-    { name: 'Crunchyroll', url: `https://www.crunchyroll.com/search?q=${q}` },
-    { name: 'Кинопоиск', url: `https://www.kinopoisk.ru/index.php?kp_query=${q}` },
-    { name: 'AniLibria', url: `https://anilibria.tv/pages/search.php?search=${q}` },
+    { name: 'AniLibria', inApp: true },
+    { name: 'RuTube', inApp: true },
+    { name: 'VK Видео', inApp: true },
+    { name: 'YouTube', inApp: true },
+    { name: 'Crunchyroll', inApp: false },
+    { name: 'Кинопоиск', inApp: false },
   ];
 }
 

@@ -1,6 +1,7 @@
 import { Capacitor, CapacitorHttp } from '@capacitor/core';
 import { vkEmbed } from './media-links.js';
-import { fetchAnilibriaCatalog, isSameStory } from './anilibria.js';
+import { fetchAnilibriaCatalog, findAnilibriaMatches, rankMatches, isSameStory } from './anilibria.js';
+import { searchManga } from './manga.js';
 import { withDeadline } from './http.js';
 import { offlineShelf, findSeed } from './offline-shelf.js';
 import { mergeCatalogue } from './rust-core.js';
@@ -247,7 +248,7 @@ export function rutubeVideoEmbed(videoId) {
   return /^[a-z0-9_-]{6,}$/i.test(id) ? `https://rutube.ru/play/embed/${id}` : '';
 }
 
-async function queryRutubeVideos({query,signal}) {
+export async function queryRutubeVideos({query,signal}) {
   const params = new URLSearchParams({ query, limit: '12', format: 'json' });
   const response = await fetch(`${RUTUBE_URL}/video/?${params}`, { signal, headers: { Accept: 'application/json' } });
   if (response.status === 429) throw new Error('RuTube временно ограничил запросы. Попробуйте через несколько секунд.');
@@ -268,6 +269,50 @@ async function queryRutubeVideos({query,signal}) {
     }).filter(Boolean),
     hasNext: Boolean(json.has_next),
   };
+}
+
+/**
+ * In-app search for one source.
+ *
+ * «Найти вручную» used to be a row of external links, which sent the user to a
+ * third-party website. The owner wants the search to happen inside the app, so
+ * every button here returns cards that open in the built-in player or reader.
+ * The order of the branches matters: RuTube and AniLibria both play in-app.
+ */
+export async function searchSource(source, query, { signal, youtubeApiKey = '', vkAccessToken = '' } = {}) {
+  const trimmed = String(query || '').trim();
+  if (!trimmed) return { source, items: [], status: 'empty', message: 'Пустой запрос.' };
+  try {
+    if (source === 'MangaDex') {
+      const result = await searchManga(trimmed, { limit: 12, signal });
+      return { source, items: result.items, status: result.items.length ? 'ok' : 'empty', message: result.items.length ? '' : 'MangaDex ничего не нашёл по этому названию.' };
+    }
+    if (source === 'RuTube') {
+      const result = await withDeadline(queryRutubeVideos({ query: trimmed, signal }), SOURCE_DEADLINE_MS, 'RuTube не ответил вовремя');
+      return { source, items: result.items, status: result.items.length ? 'ok' : 'empty', message: result.items.length ? '' : 'RuTube ничего не нашёл по этому названию.' };
+    }
+    if (source === 'AniLibria') {
+      const matches = rankMatches(await findAnilibriaMatches(trimmed, { signal }), trimmed).slice(0, 6);
+      return { source, items: matches, status: matches.length ? 'ok' : 'empty', message: matches.length ? '' : 'AniLibria ничего не нашла по этому названию.' };
+    }
+    if (source === 'YouTube') {
+      if (!youtubeApiKey) {
+        return { source, items: [], status: 'needs-key', message: 'YouTube отдаёт поиск только через официальный Data API: добавьте ключ в настройках источника.' };
+      }
+      const result = await queryYouTubeVideos({ query: trimmed, apiKey: youtubeApiKey, signal });
+      return { source, items: result.items, status: result.items.length ? 'ok' : 'empty', message: result.items.length ? '' : 'YouTube ничего не нашёл.' };
+    }
+    if (source === 'VK Видео') {
+      if (!vkAccessToken) {
+        return { source, items: [], status: 'needs-key', message: 'VK Видео отвечает на поиск после подключения VK ID в настройках.' };
+      }
+      const result = await queryVkVideos({ query: trimmed, accessToken: vkAccessToken, signal });
+      return { source, items: result.items, status: result.items.length ? 'ok' : 'empty', message: result.items.length ? '' : 'VK Видео ничего не нашёл.' };
+    }
+    return { source, items: [], status: 'unsupported', message: `${source} не отдаёт открытый поиск, поэтому внутри приложения его нет.` };
+  } catch (error) {
+    return { source, items: [], status: 'error', message: `${source}: ${error.message || 'ошибка сети'}` };
+  }
 }
 
 /**

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { searchCatalog, findKitsuStreaming, SOURCE_DETAILS, pickOfficialLinks } from './catalog.js';
+import { searchCatalog, searchSource, findKitsuStreaming, SOURCE_DETAILS, pickOfficialLinks } from './catalog.js';
 
 const response = payload => ({ ok: true, status: 200, json: async () => payload });
 const anilistItem = ({ id=1, idMal=77, isAdult=false }={}) => ({
@@ -472,4 +472,27 @@ test('a single live result is topped up so the grid is never nearly empty', asyn
   assert.equal(result.shelfUsed, true);
   assert.ok(result.items.length >= 12, 'grid must be filled, not nearly empty');
   assert.ok(result.items.some(item => !item.shelf), 'the live card must survive the top-up');
+});
+
+test('in-app source search: RuTube cards open in the built-in player', async t => {
+  const originalFetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = originalFetch; });
+  globalThis.fetch = async url => {
+    assert.match(String(url), /rutube\.ru\/api\/video\/\?/);
+    return response({ results: [{ id: 'abcdef1234567890abcdef1234567890', title: 'Фрирен 1 серия', duration: 1440, thumbnail_url: 'https://img.example/1.jpg', author: { name: 'Канал' }, hits: 10 }] });
+  };
+  const result = await searchSource('RuTube', 'Фрирен');
+  assert.equal(result.status, 'ok');
+  assert.equal(result.items[0].videoEmbedUrl, 'https://rutube.ru/play/embed/abcdef1234567890abcdef1234567890');
+  assert.equal(result.items[0].cover, 'https://img.example/1.jpg');
+});
+
+test('in-app source search is honest when a source has no open API', async () => {
+  const crunchyroll = await searchSource('Crunchyroll', 'Фрирен');
+  assert.equal(crunchyroll.status, 'unsupported');
+  assert.match(crunchyroll.message, /Crunchyroll/);
+  const youtube = await searchSource('YouTube', 'Фрирен', { youtubeApiKey: '' });
+  assert.equal(youtube.status, 'needs-key');
+  const empty = await searchSource('RuTube', '   ');
+  assert.equal(empty.status, 'empty');
 });

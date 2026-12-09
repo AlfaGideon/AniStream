@@ -1,5 +1,5 @@
 import './style.css';
-import { searchCatalog, findKitsuStreaming, SOURCE_DETAILS } from './catalog.js';
+import { searchCatalog, searchSource, findKitsuStreaming, SOURCE_DETAILS } from './catalog.js';
 import { APP_VERSION, APP_BUILD, checkForUpdate, installUpdate } from './app-update.js';
 import { youtubeEmbed, vkEmbed, rutubeEmbed, kodikEmbed, amediaEmbed } from './media-links.js';
 import { buildWatchPlan, nextEpisodeLabel } from './watch-links.js';
@@ -26,6 +26,9 @@ const state = {
   settings: { autoplay: false, quality: 'Авто', theme: 'Тёмная', blur: true, notifications: true, youtubeApiKey: '', region: 'RU', playableOnly: true, cacheFirst: true, floatingPlayer: true, rememberPosition: true, readerRtl: false, readerZoom: 'По ширине' }, settingsTab: 'general', catalogCacheInfo: '', readerPanels: null, readerTheme: 'dark',
   mangaGenres: [], mangaColor: '', mangaFormat: '', mangaTags: [], mangaTagsState: 'idle', mangaTagQuery: '',
   playSource: 'Все источники', titleTrailerSound: false, episodePicker: false,
+  // In-app source search: the answer to «Найти вручную», which must never leave
+  // the app for a third-party website.
+  sourceSearch: { source: '', query: '', queryKey: '', status: 'idle', items: [], message: '', error: '' },
 };
 const app = document.querySelector('#app');
 const STORE = { saved: 'anistream-saved-v2', adult: 'anistream-adult-enabled', settings: 'anistream-settings-v2' };
@@ -342,6 +345,76 @@ function mangaFilterSheet(){
   </section></div>`;
 }
 
+/** Query used for an in-app source search of a title. */
+function sourceSearchQuery(item) {
+  return item?.russianTitle || item?.title || '';
+}
+
+/**
+ * «Найти вручную» block for the title page and the player.
+ *
+ * Buttons only ever start a search inside the app: there is no href and no
+ * window.open, so nothing can drop the user on a streaming site.
+ */
+function sourceSearchBlock(item, { bare = false } = {}) {
+  const plan = buildWatchPlan(item, { providerLinks: state.providerLinks });
+  const query = sourceSearchQuery(item);
+  if (!plan.search.length) return '';
+  // Results belong to the card that started them: another title must not show
+  // the previous title's finds.
+  const search = state.sourceSearch.queryKey === item.id ? state.sourceSearch : { source: '', query, queryKey: item.id, status: 'idle', items: [], message: '', error: '' };
+  const chips = plan.search.map(entry => `<button class="watch-link subtle source-search-chip ${search.source === entry.name ? 'is-active' : ''}" type="button" data-source-search="${esc(entry.name)}">${esc(entry.name)}${entry.inApp ? '' : ' · нет открытого API'}</button>`).join('');
+  let result = '';
+  if (search.status === 'loading') {
+    result = `<div class="tmdb-loading"><span class="loader"></span>Ищем «${esc(search.query)}» в ${esc(search.source)} внутри приложения…</div>`;
+  } else if (search.status === 'done' && search.items.length) {
+    result = `<div class="source-results">${search.items.map(found => `<button class="source-result" type="button" data-source-open="${esc(found.id)}">
+      ${found.cover ? `<img src="${esc(safeUrl(found.cover))}" alt="" loading="lazy">` : '<span class="source-result-cover">▶</span>'}
+      <span class="source-result-copy"><b>${esc(found.russianTitle || found.title)}</b><small>${esc([found.year, found.type || found.format, found.episodes && found.episodes !== 'Видео' ? found.episodes : ''].filter(Boolean).join(' · '))}</small></span>
+      ${icon('play',15)}</button>`).join('')}</div>`;
+  } else if (search.status === 'done' || search.status === 'empty') {
+    result = `<p class="source-search-note">${esc(search.message || `${search.source} ничего не нашёл по «${search.query}».`)}</p>`;
+  } else if (search.status === 'error' || search.status === 'needs-key' || search.status === 'unsupported') {
+    result = `<p class="source-search-note">${esc(search.message)}</p>`;
+  }
+  const inner = `<div class="watch-links">${chips}</div>${result}
+    <p class="source-search-footnote">Поиск выполняется в самом приложении, без перехода на сторонние сайты.</p>`;
+  if (bare) return inner;
+  return `<section class="title-block source-search-block"><div class="title-block-head"><span class="modal-overline">НАЙТИ ВРУЧНУЮ · ВНУТРИ ПРИЛОЖЕНИЯ</span><small>поиск по «${esc(query)}»</small></div>${inner}</section>`;
+}
+
+async function runSourceSearch(item, source) {
+  const query = sourceSearchQuery(item);
+  const token = Symbol('source-search');
+  state.sourceSearchToken = token;
+  state.sourceSearch = { source, query, queryKey: item.id, status: 'loading', items: [], message: '', error: '' };
+  render();
+  let vkAccessToken = '';
+  if (source === 'VK Видео') {
+    try { vkAccessToken = await getVkAccessToken(); } catch { vkAccessToken = ''; }
+  }
+  const result = await searchSource(source, query, { youtubeApiKey: state.settings.youtubeApiKey, vkAccessToken });
+  if (state.sourceSearchToken !== token) return;
+  const statuses = { ok: 'done', empty: 'done', 'needs-key': 'needs-key', unsupported: 'unsupported', error: 'error' };
+  state.sourceSearch = { source, query, queryKey: item.id, status: statuses[result.status] || 'done', items: result.items || [], message: result.message || '', error: result.status === 'error' ? result.message : '' };
+  render();
+}
+
+/** Opens a source-search hit in the player or reader — still inside the app. */
+function openSourceResult(id) {
+  const found = state.sourceSearch.items.find(entry => entry.id === id);
+  if (!found) return;
+  state.sourceSearch = { source: '', query: '', queryKey: '', status: 'idle', items: [], message: '', error: '' };
+  if (found.mediaType === 'MANGA') { state.modal = { type: 'title', item: found }; render(); return; }
+  state.modal = { type: 'watch', item: found };
+  state.providerLinks = [];
+  state.providerStatus = 'done';
+  state.player = { itemId: found.id, episodeIndex: 0, source: found.source === 'RuTube' ? 'RuTube' : found.source || '', status: 'idle', error: '', title: found.title || '', qualities: [] };
+  state.fallbackEpisodes = [];
+  saveProgressEntry(found.id);
+  render();
+}
+
 /**
  * Full title page instead of the old pop-up.
  *
@@ -364,7 +437,7 @@ function titlePage(item){
   const meta=[t.year,t.type,countLabel(t),(t.genres||[]).slice(0,3).join(' · ')].filter(value=>value&&value!=='—');
   const tmdbBlock=tmdb?.available&&tmdb.official.length?`<section class="title-block"><div class="title-block-head"><span class="modal-overline">СТРИМИНГ В РЕГИОНЕ ${esc(tmdb.region)}</span><small>TMDB / JustWatch</small></div><div class="watch-links">${tmdb.official.map(link=>`<a class="watch-link" href="${esc(safeUrl(link.url))}" target="_blank" rel="noreferrer">${esc(link.name)}<small>${esc(link.kind)}</small></a>`).join('')}</div></section>`:'';
   const officialBlock=plan.official.length?`<section class="title-block"><div class="title-block-head"><span class="modal-overline">ОФИЦИАЛЬНО ДОСТУПНО</span><small>${plan.official.length}</small></div><div class="watch-links">${plan.official.map((link,index)=>`<div class="watch-link-row"><button class="watch-link" type="button" data-provider-play="${index}">${esc(link.name)}<small>${esc(link.origin||'')}</small></button><a class="watch-open" href="${esc(safeUrl(link.url))}" target="_blank" rel="noreferrer" aria-label="Открыть в браузере">↗</a></div>`).join('')}</div></section>`:'';
-  const searchBlock=plan.search.length?`<section class="title-block"><div class="title-block-head"><span class="modal-overline">НАЙТИ ВРУЧНУЮ</span><small>поиск по «${esc(t.title)}»</small></div><div class="watch-links">${plan.search.map(link=>`<a class="watch-link subtle" href="${esc(safeUrl(link.url))}" target="_blank" rel="noreferrer">${esc(link.name)} ↗</a>`).join('')}</div></section>`:'';
+  const searchBlock=sourceSearchBlock(t);
   const relationsBlock=`<section class="title-block"><div class="title-block-head"><span class="modal-overline">СВЯЗИ ИЗ ANILIST</span><a class="relation-note" target="_blank" rel="noreferrer" href="${esc(safeUrl(t.url))}">Карточка источника ↗</a></div>${related.length?`<div class="title-relations">${related.slice(0,8).map(r=>`<a class="relation-card" href="${esc(safeUrl(r.url))}" target="_blank" rel="noreferrer">${r.image?`<img class="relation-cover" src="${esc(safeUrl(r.image))}" alt="" loading="lazy">`:`<span class="relation-icon manga-icon">${icon('book',19)}</span>`}<span><small>${esc(r.relation)} · ${esc(r.kind)}</small><b>${esc(r.title)}</b></span>${icon('chevron',16)}</a>`).join('')}</div>`:`<p class="relation-note">Связанные издания для этой карточки AniList не сообщает.</p>`}</section>`;
   const resume=progress?.episode?`<p class="title-resume">${icon('play',13)} Вы остановились на серии ${esc(String(progress.episode))}</p>`:'';
   const trailerButton=trailer?`<button class="title-sound ${state.titleTrailerSound?'on':''}" data-title-sound aria-pressed="${state.titleTrailerSound}" aria-label="${state.titleTrailerSound?'Выключить звук трейлера':'Включить звук трейлера'}">${state.titleTrailerSound?icon('volume',20):icon('mute',20)}</button>`:'';
@@ -450,7 +523,7 @@ function renderModal() {
     const fallbackSection = pickedNote + (fallback.length?`<div class="watch-block"><div class="watch-heading"><span class="modal-overline">СЕРИИ НА RUTUBE · ВНУТРИ ПРИЛОЖЕНИЯ</span><small>${fallback.length}</small></div><div class="rutube-grid">${fallback.map(video=>`<button class="rutube-card" type="button" data-rutube-embed="${esc(video.videoEmbedUrl)}" data-rutube-title="${esc(video.title||'')}">${video.cover?`<img src="${esc(safeUrl(video.cover))}" alt="" loading="lazy">`:'<span class="rutube-placeholder">▶</span>'}<span class="rutube-title">${esc(video.title||'Видео RuTube')}</span><small>${esc(video.episodes||'')}</small></button>`).join('')}</div></div>`:'');
     const providerState=state.providerStatus==='loading'?'<div class="provider-loading"><span class="loader"></span>Ищем официальные страницы…</div>':state.providerStatus==='error'?`<div class="provider-error">${esc(state.providerError)}</div>`:'';
     const officialSection=plan.official.length?`<details class="watch-block collapsible" ${inApp?'':'open'}><summary><span class="modal-overline">ОФИЦИАЛЬНЫЕ СТРАНИЦЫ</span><small>${plan.official.length}</small></summary><div class="watch-links">${plan.official.map((link,index)=>`<div class="watch-link-row"><button class="watch-link" type="button" data-provider-play="${index}">${esc(link.name)}<small>${esc([link.subs.length?`субтитры: ${link.subs.join(', ')}`:'',link.dubs.length?`дубляж: ${link.dubs.join(', ')}`:''].filter(Boolean).join(' · ')||link.origin)}</small></button><a class="watch-open" href="${esc(safeUrl(link.url))}" target="_blank" rel="noreferrer" aria-label="Открыть ${esc(link.name)} в браузере">↗</a></div>`).join('')}</div></details>`:'';
-    const platformSection=plan.search.length?`<details class="watch-block collapsible" open><summary><span class="modal-overline">НАЙТИ ВРУЧНУЮ</span><small>поиск по «${esc(title)}»</small></summary><div class="watch-links">${plan.search.map(link=>`<a class="watch-link subtle" href="${esc(safeUrl(link.url))}" target="_blank" rel="noreferrer">${esc(link.name)} ↗</a>`).join('')}</div></details>`:'';
+    const platformSection=plan.search.length?`<details class="watch-block collapsible" open><summary><span class="modal-overline">НАЙТИ ВРУЧНУЮ · ВНУТРИ ПРИЛОЖЕНИЯ</span><small>поиск по «${esc(title)}»</small></summary>${sourceSearchBlock(t,{bare:true})}</details>`:'';
 
     const floating=Boolean(player.floating);
     const floatingButton=isMangaCard?'':`<button class="text-link floating-btn" data-float>${floating?'Закрепить в окне':'Плавающий плеер (PiP)'}</button>`;
@@ -513,6 +586,8 @@ loadRustCore().catch(()=>{});
     render();
   }));
   document.querySelectorAll('[data-retry-catalog]').forEach(el=>el.addEventListener('click',()=>{state.error='';loadCatalog(true);}));
+  document.querySelectorAll('[data-source-search]').forEach(el=>el.addEventListener('click',e=>{e.preventDefault();e.stopPropagation();const item=state.modal?.item;if(item)runSourceSearch(item,el.dataset.sourceSearch);}));
+  document.querySelectorAll('[data-source-open]').forEach(el=>el.addEventListener('click',e=>{e.preventDefault();e.stopPropagation();openSourceResult(el.dataset.sourceOpen);}));
   document.querySelectorAll('[data-provider-play]').forEach(el=>el.addEventListener('click',()=>{const link=state.providerLinks[Number(el.dataset.providerPlay)];if(link){state.providerEmbed=link;state.vkSearchOpen=false;render();}}));
   document.querySelectorAll('[data-episode-index]').forEach(el=>el.addEventListener('click',()=>{
     const item=state.modal?.item;
