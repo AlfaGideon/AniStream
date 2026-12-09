@@ -112,15 +112,27 @@ export async function searchManga(query = '', { limit = 18, signal, offset = 0 }
   });
 }
 
-/** One manga with its chapter feed. */
+/**
+ * One manga with its chapter feed.
+ *
+ * Title metadata must not be able to block the chapter list: when `/manga/{id}`
+ * fails (rate limit, timeout, empty body) the feed is still fetched, so a card
+ * that already carries a title can still be read. This used to be a single
+ * request chain — one failure and the reader never opened.
+ */
 export async function fetchMangaTitle(mangadexId, { signal, language = 'ru' } = {}) {
   if (!mangadexId) return null;
   return cached(`title:${mangadexId}:${language}`, async () => {
-    const entry = await api(`/manga/${mangadexId}?includes[]=cover_art&includes[]=author`, { signal });
-    const card = fromMangaDex(entry?.data || {});
+    let card = null;
+    try {
+      const entry = await api(`/manga/${mangadexId}?includes[]=cover_art&includes[]=author`, { signal });
+      card = fromMangaDex(entry?.data || {});
+    } catch {
+      card = null;
+    }
     const chapters = await fetchMangaChapters(mangadexId, { signal, language });
     return {
-      ...card,
+      ...(card || { mangadexId }),
       chapters,
       readable: chapters.length > 0,
       episodeList: chapters.map(chapter => ({ number: chapter.number, title: chapter.title, hls: '', chapterId: chapter.id })),
