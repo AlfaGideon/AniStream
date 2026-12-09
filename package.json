@@ -9,7 +9,8 @@
     "preview": "vite preview --host 0.0.0.0",
     "cap:sync": "cap sync android",
     "cap:open": "cap open android",
-    "test": "node --test src/*.test.js scripts/*.test.mjs"
+    "test": "node --test src/*.test.js scripts/*.test.mjs",
+    "check:secrets": "node scripts/check-secrets.mjs"
   },
   "dependencies": {
     "@capacitor/android": "^7.4.3",
