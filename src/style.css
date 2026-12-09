@@ -150,15 +150,10 @@
 .reader-toolbar .text-link[disabled]{opacity:.35;pointer-events:none}
 .reader-heading{flex:1;min-width:0;text-align:center;color:#e8eefc;font-size:10px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 [data-theme="light"] .reader-heading{color:#0a1220}
-.reader-scroll{max-height:min(72vh,860px);overflow-y:auto;overflow-x:hidden;padding:0;background:#05070c;display:block;-webkit-overflow-scrolling:touch;overscroll-behavior:contain;scroll-behavior:auto}
-/* Continuous strip: every page is in the flow, so the chapter scrolls like a
-   normal manga reader instead of showing one page at a time. */
-.reader-scroll .reader-page{margin:0;padding:0;display:block;line-height:0;position:relative}
-.reader-scroll .reader-img{display:block;width:100%;max-width:920px;height:auto;margin:0 auto;background:#0b0f18}
-.reader-scroll .reader-img.zoom-width{width:100%;max-width:100%}
-.reader-scroll .reader-img.zoom-height{width:auto;max-width:100%;max-height:100vh;margin:0 auto;display:block}
-.reader-scroll .reader-img.zoom-original{width:auto;max-width:100%}
-.reader-scroll .reader-img[data-failed]{opacity:.35}
+/* Reader strip styles live in the "Immersive reader" block at the end of this
+   file. The old modal-scoped rules that were here (`max-height:72vh` on
+   .reader-scroll, max-width on images) leaked into the full-screen reader and
+   painted a black band over the lower part of the screen. They are gone. */
 .reader-page-number{position:absolute;right:6px;bottom:2px;font-size:9px;color:rgba(255,255,255,.35);background:rgba(0,0,0,.45);border-radius:3px;padding:0 4px;line-height:1.4}
 .reader-strip-mode.rtl .reader-scroll{direction:rtl}
 .reader-end{padding:18px 0 22px;text-align:center;font-size:10px;color:var(--muted,#8d8e99)}
@@ -188,7 +183,7 @@
 .pi-body video{width:100%;height:100%;object-fit:contain;background:#000}
 .pi-foot{padding:6px 10px;text-align:right}
 .pi-foot .text-link{font-size:9px}
-@media(max-width:760px){.pi-window{right:10px;left:10px;bottom:12px;width:auto}.reader-scroll{max-height:68vh}.chapter-grid{grid-template-columns:repeat(auto-fill,minmax(72px,1fr))}}
+@media(max-width:760px){.pi-window{right:10px;left:10px;bottom:12px;width:auto}.chapter-grid{grid-template-columns:repeat(auto-fill,minmax(72px,1fr))}}
 
 /* ============================================================================
    One UI (Samsung) design layer
@@ -326,7 +321,6 @@ select:focus,input:focus{border-color:var(--oui-blue);outline:none}
   .hero h1{font-size:26px}
   .primary-btn,.secondary-btn{height:46px;padding:0 20px}
   .modal{border-radius:var(--oui-radius-sheet) var(--oui-radius-sheet) 0 0}
-  .reader-scroll{max-height:72vh}
 }
 
 /* ============================================================================
@@ -335,9 +329,12 @@ select:focus,input:focus{border-color:var(--oui-blue);outline:none}
    The chapter is a continuous strip of pages on a black canvas. Controls float
    above it in pills and disappear on a tap, so reading is only scrolling.
    ========================================================================== */
-.reader-screen{position:fixed;inset:0;z-index:60;background:#000;display:flex;flex-direction:column;overflow:hidden;color:#fff}
+.reader-screen{position:fixed;inset:0;height:100%;height:100dvh;z-index:60;background:#000;display:flex;flex-direction:column;overflow:hidden;color:#fff}
 .reader-screen[data-reader-canvas="light"]{background:#e9e9e9;color:#0b0b0b}
-.reader-screen .reader-scroll{flex:1;overflow-y:auto;overflow-x:hidden;padding:0;margin:0;background:transparent;-webkit-overflow-scrolling:touch;overscroll-behavior:contain;scroll-behavior:auto;display:block}
+/* The strip owns the whole screen below the floating bars. `max-height` is set
+   explicitly to none: an old modal rule (`max-height:68vh` on `.reader-scroll`)
+   used to win here and painted a black band across the lower third. */
+.reader-screen .reader-scroll{flex:1 1 auto;min-height:0;max-height:none;height:auto;overflow-y:auto;overflow-x:hidden;padding:0;margin:0;background:transparent;-webkit-overflow-scrolling:touch;overscroll-behavior:contain;scroll-behavior:auto;display:block}
 .reader-screen .reader-img{display:block;width:100%;max-width:100%;height:auto;margin:0 auto;background:#000;border-radius:0}
 .reader-screen[data-reader-canvas="light"] .reader-img{background:#e9e9e9}
 .reader-screen .reader-img.zoom-width{width:100%;max-width:100%}
