@@ -312,6 +312,15 @@ function announce(line) {
   }
 }
 
+function selfCheck(passphrase) {
+  try {
+    execFileSync('openssl', ['pkcs12', '-in', OUT_KEYSTORE, '-passin', `pass:${passphrase}`, '-noout', '-info'], { stdio: ['ignore', 'pipe', 'pipe'] });
+    return 'ok';
+  } catch (error) {
+    return `openssl rejected the keystore: ${String(error.stderr || error.message).split('\n')[0]}`;
+  }
+}
+
 function main() {
   const raw = String(process.env.ANISTREAM_SIGNING_KEY || '').trim();
   if (!raw) {
@@ -347,6 +356,13 @@ function main() {
     announce('ANISTREAM_SIGNING_READY=true');
     announce(`ANISTREAM_SIGNING_ALIAS=${ALIAS}`);
     announce(`ANISTREAM_SIGNING_SHA256=${sha256}`);
+    const check = selfCheck(passphrase);
+    announce(`ANISTREAM_SIGNING_SELFCHECK=${check}`);
+    if (check !== 'ok') {
+      announce('ANISTREAM_SIGNING_READY=false');
+      console.log(`::error::Generated keystore is unreadable: ${check}`);
+      process.exit(1);
+    }
   } catch (error) {
     announce('ANISTREAM_SIGNING_READY=false');
     console.log(`::error::Could not build the signing keystore: ${error.message}`);
