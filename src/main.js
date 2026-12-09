@@ -25,6 +25,7 @@ const state = {
   reader: { itemId: '', pages: [], index: 0, loading: false, error: '' },
   settings: { autoplay: false, quality: 'Авто', theme: 'Тёмная', blur: true, notifications: true, youtubeApiKey: '', region: 'RU', playableOnly: true, cacheFirst: true, floatingPlayer: true, rememberPosition: true, readerRtl: false, readerZoom: 'По ширине' }, settingsTab: 'general', catalogCacheInfo: '', readerPanels: null, readerTheme: 'dark',
   mangaGenres: [], mangaColor: '', mangaFormat: '', mangaTags: [], mangaTagsState: 'idle', mangaTagQuery: '',
+  playSource: 'Все источники',
 };
 const app = document.querySelector('#app');
 const STORE = { saved: 'anistream-saved-v2', adult: 'anistream-adult-enabled', settings: 'anistream-settings-v2' };
@@ -57,13 +58,21 @@ const icon = (name, size=20) => {
     back:'<path d="m15 18-6-6 6-6"/>',chevron:'<path d="m9 18 6-6-6-6"/>', book:'<path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v17H6.5A2.5 2.5 0 0 1 4 17.5zM4 16h16"/>',
     grid:'<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/>',
     home:'<path d="m3 10 9-7 9 7v10a1 1 0 0 1-1 1h-5v-7H9v7H4a1 1 0 0 1-1-1z"/>', bookmark:'<path d="M6 4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v17l-6-4-6 4z"/>',
-    star:'<path d="m12 3 2.7 5.5 6.1.9-4.4 4.3 1 6.1-5.4-2.9-5.4 2.9 1-6.1-4.4-4.3 6.1-.9z"/>', sliders:'<path d="M4 21v-7m0-4V3m8 18v-9m0-4V3m8 18v-5m0-4V3M2 14h4m4-6h4m4 8h4"/>',
+    star:'<path d="m12 3 2.7 5.5 6.1.9-4.4 4.3 1 6.1-5.4-2.9-5.4 2.9 1-6.1-4.4-4.3 6.1-.9z"/>',
+    heart:'<path d="M20.8 5.6a5 5 0 0 0-7.1 0L12 7.3l-1.7-1.7a5 5 0 0 0-7.1 7.1L12 21l8.8-8.3a5 5 0 0 0 0-7.1z"/>', sliders:'<path d="M4 21v-7m0-4V3m8 18v-9m0-4V3m8 18v-5m0-4V3M2 14h4m4-6h4m4 8h4"/>',
   };
   return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths[name] || paths.grid}</svg>`;
 };
 const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' }[c]));
 const safeUrl = value => { try { const u = new URL(value); return ['https:', 'http:'].includes(u.protocol) ? u.href : ''; } catch { return ''; } };
-const labelFor = item => item.type === '18+' ? '18+' : item.mediaType==='VIDEO' ? (item.label||item.source||'ВИДЕО') : item.type.toUpperCase();
+// Manga cards carry a label that says what kind of release it is (цветная /
+// вебтун / ранобэ / манга) — that is the only place the colour shows in a grid.
+const labelFor = item => {
+  if(item.type==='18+')return '18+';
+  if(item.mediaType==='VIDEO')return item.label||item.source||'ВИДЕО';
+  if(item.mediaType==='MANGA')return item.label||'МАНГА';
+  return item.type.toUpperCase();
+};
 const countLabel = item => item.type === 'Аниме' ? item.episodes : item.type === 'Ранобэ' ? item.episodes : item.episodes;
 
 function persistSaved() {
@@ -76,10 +85,10 @@ function card(item, i=0) {
   const episodes=episodeAvailability(item);
   const title=item.russianTitle||item.title;
   return `<article class="poster-card ${hidden?'adult-blur':''}" data-open="${esc(item.id)}" style="--order:${i}">
-    <div class="poster-art ${item.isAdult?'adult-poster':''}">${image?`<img class="cover-image" src="${esc(image)}" alt="Обложка: ${esc(title)}" loading="lazy" referrerpolicy="no-referrer" onerror="this.closest('.poster-art').classList.add('cover-failed');this.remove()">`:`<span class="cover-placeholder">${icon(item.type==='Аниме'||item.mediaType==='VIDEO'?'play':'book',34)}</span>`}
-      <span class="card-label ${item.isAdult?'adult-tag':''}">${labelFor(item)}</span>
+    <div class="poster-art ${item.isAdult?'adult-poster':''}">${image?`<img class="cover-image" src="${esc(image)}" alt="Обложка: ${esc(title)}" loading="lazy" referrerpolicy="no-referrer" data-cover-fallbacks="${esc((item.coverFallbacks||[]).join('|'))}" onerror="const list=(this.dataset.coverFallbacks||'').split('|').filter(Boolean);const next=list.shift();if(next&&next!==this.src){this.dataset.coverFallbacks=list.join('|');this.src=next;}else{this.closest('.poster-art').classList.add('cover-failed');this.remove();}">`:`<span class="cover-placeholder">${icon(item.type==='Аниме'||item.mediaType==='VIDEO'?'play':'book',34)}</span>`}
+      <span class="card-label ${item.isAdult?'adult-tag':''} ${item.mediaType==='MANGA'&&item.colored?'is-colored':''}">${item.mediaType==='MANGA'&&item.colored?'ЦВЕТНАЯ · MANGADEX':labelFor(item)}</span>
       ${episodes?`<span class="card-availability" title="Официальные серии/ссылки найдены">${icon('play',11)} ${esc(episodes)}</span>`:''}${tmdbBadge(item)?`<span class="card-provider" title="Официальный стриминг">${tmdbBadge(item)}</span>`:''}
-      <button class="save-btn ${saved?'is-saved':''}" data-save="${esc(item.id)}" aria-label="${saved?'Убрать из закладок':'В закладки'}">${icon(saved?'check':'plus',17)}</button>
+      <button class="save-btn ${saved?'is-saved':''}" data-save="${esc(item.id)}" aria-label="${saved?'Убрать из избранного':'В избранное'}" aria-pressed="${saved}">${icon('heart',17)}</button>
       <div class="poster-bottom"><span>${esc(item.year)} <i>·</i> ${esc(countLabel(item))}</span><span class="mini-rating">${icon('star',13)} ${esc(item.rating)}</span></div>
       <button class="quick-play" data-open="${esc(item.id)}" aria-label="Подробнее">${icon('chevron',20)}</button>
     </div>
@@ -375,7 +384,11 @@ function renderModal() {
     const sourceLine = inApp?`<div class="player-source-line"><span class="live-dot"></span>Встроенный плеер · AniLibria${t.voice?.length?` · ${esc(t.voice.join(', '))}`:''}${currentEpisode?` · серия ${currentEpisode.number}`:''}</div>`:'';
 
     const fallback = (state.fallbackEpisodes||[]).filter(video=>video.videoEmbedUrl);
-    const fallbackSection = fallback.length?`<div class="watch-block"><div class="watch-heading"><span class="modal-overline">СЕРИИ НА RUTUBE · ВНУТРИ ПРИЛОЖЕНИЯ</span><small>${fallback.length}</small></div><div class="rutube-grid">${fallback.map(video=>`<button class="rutube-card" type="button" data-rutube-embed="${esc(video.videoEmbedUrl)}" data-rutube-title="${esc(video.title||'')}">${video.cover?`<img src="${esc(safeUrl(video.cover))}" alt="" loading="lazy">`:'<span class="rutube-placeholder">▶</span>'}<span class="rutube-title">${esc(video.title||'Видео RuTube')}</span><small>${esc(video.episodes||'')}</small></button>`).join('')}</div></div>`:'';
+    // Said out loud, so nobody wonders why the built-in player is not AniLibria.
+    const pickedNote = state.playSource==='RuTube'
+      ? `<div class="watch-block"><div class="watch-heading"><span class="modal-overline">ИСТОЧНИК ВЫБРАН В КАТАЛОГЕ</span><small>RuTube</small></div><p class="relation-note">Плеер остаётся на RuTube: серии ниже открываются внутри приложения. AniLibria не подставляется вместо выбранного источника.</p></div>`
+      : '';
+    const fallbackSection = pickedNote + (fallback.length?`<div class="watch-block"><div class="watch-heading"><span class="modal-overline">СЕРИИ НА RUTUBE · ВНУТРИ ПРИЛОЖЕНИЯ</span><small>${fallback.length}</small></div><div class="rutube-grid">${fallback.map(video=>`<button class="rutube-card" type="button" data-rutube-embed="${esc(video.videoEmbedUrl)}" data-rutube-title="${esc(video.title||'')}">${video.cover?`<img src="${esc(safeUrl(video.cover))}" alt="" loading="lazy">`:'<span class="rutube-placeholder">▶</span>'}<span class="rutube-title">${esc(video.title||'Видео RuTube')}</span><small>${esc(video.episodes||'')}</small></button>`).join('')}</div></div>`:'');
     const providerState=state.providerStatus==='loading'?'<div class="provider-loading"><span class="loader"></span>Ищем официальные страницы…</div>':state.providerStatus==='error'?`<div class="provider-error">${esc(state.providerError)}</div>`:'';
     const officialSection=plan.official.length?`<details class="watch-block collapsible" ${inApp?'':'open'}><summary><span class="modal-overline">ОФИЦИАЛЬНЫЕ СТРАНИЦЫ</span><small>${plan.official.length}</small></summary><div class="watch-links">${plan.official.map((link,index)=>`<div class="watch-link-row"><button class="watch-link" type="button" data-provider-play="${index}">${esc(link.name)}<small>${esc([link.subs.length?`субтитры: ${link.subs.join(', ')}`:'',link.dubs.length?`дубляж: ${link.dubs.join(', ')}`:''].filter(Boolean).join(' · ')||link.origin)}</small></button><a class="watch-open" href="${esc(safeUrl(link.url))}" target="_blank" rel="noreferrer" aria-label="Открыть ${esc(link.name)} в браузере">↗</a></div>`).join('')}</div></details>`:'';
     const platformSection=plan.search.length?`<details class="watch-block collapsible" open><summary><span class="modal-overline">НАЙТИ ВРУЧНУЮ</span><small>поиск по «${esc(title)}»</small></summary><div class="watch-links">${plan.search.map(link=>`<a class="watch-link subtle" href="${esc(safeUrl(link.url))}" target="_blank" rel="noreferrer">${esc(link.name)} ↗</a>`).join('')}</div></details>`:'';
@@ -424,8 +437,13 @@ loadRustCore().catch(()=>{});
     const isVideo=item.mediaType==='VIDEO';const previous=state.progress.find(entry=>entry.id===item.id);state.modal={type:'watch',item};state.providerLinks=[];state.providerStatus=isVideo?'done':'loading';state.providerError='';state.providerEmbed=null;state.vkSearchOpen=false;state.player={itemId:item.id,episodeIndex:0,source:'',status:'idle',error:'',title:'',qualities:[]};state.fallbackEpisodes=[];state.playedItemId=item.id;saveProgressEntry(item.id);render();loadProviderLinks(item);loadTmdbProviders(item);
     if(!isVideo){
       const startAt=previous?.lastPosition||0;
-      if(item.anilibriaId){const index=Math.max(0,(previous?.episode||1)-1);startAnilibriaPlayback(item,{episodeIndex:index,startAt});}
-      else resolveInAppSource(item,{episodeIndex:Math.max(0,(previous?.episode||1)-1),startAt});
+      const index=Math.max(0,(previous?.episode||1)-1);
+      // A source the user explicitly picked wins over the default AniLibria path:
+      // choosing RuTube and then pressing play must open RuTube, not something else.
+      const picked=state.playSource;
+      if(picked==='RuTube')resolveInAppSource(item,{episodeIndex:index,startAt,preferSource:'RuTube'});
+      else if(item.anilibriaId&&picked!=='AniLibria')startAnilibriaPlayback(item,{episodeIndex:index,startAt});
+      else resolveInAppSource(item,{episodeIndex:index,startAt});
     }}}));
   document.querySelectorAll('[data-rutube-embed]').forEach(el=>el.addEventListener('click',()=>{
     const video=getPlayerVideo();
@@ -486,6 +504,9 @@ loadRustCore().catch(()=>{});
     const source=el.dataset.sourceFilter;
     if(el.disabled)return;
     state.page='catalog';state.modal=null;state.sourceFilter=source;
+    // Remembered so opening a title keeps playing from the source the user picked
+    // instead of silently falling back to AniLibria.
+    state.playSource=source;
     if(source==='VK Видео'||source==='YouTube')state.filter='Видео';
     else if(state.filter==='Видео')state.filter='Все';
     loadCatalog(true);
@@ -1167,10 +1188,25 @@ async function startAnilibriaPlayback(item, { anilibriaId, episodeIndex=0, start
 }
 
 /** Finds an in-app source for a card that has no AniLibria id yet. */
-async function resolveInAppSource(item, { episodeIndex=0, startAt=0 } = {}) {
+async function resolveInAppSource(item, { episodeIndex=0, startAt=0, preferSource='' } = {}) {
   state.player={...state.player,itemId:item.id,status:'loading',error:'',embedUrl:''};
   state.fallbackEpisodes=[];
   render();
+  // The user picked this source in the catalogue: go straight there and never
+  // swap it for another provider behind their back.
+  if(preferSource==='RuTube'){
+    const rutube=await findRutubeEpisodes(item.russianTitle||item.title);
+    if(state.modal?.item?.id!==item.id)return;
+    if(rutube.length){
+      state.fallbackEpisodes=rutube;
+      state.player={...state.player,status:'idle',error:'',source:'RuTube'};
+      render();
+      return;
+    }
+    state.player={...state.player,status:'error',source:'RuTube',error:'RuTube не нашёл серии для этого тайтла. Ниже — другие источники.'};
+    render();
+    return;
+  }
   const matches=await findAnilibriaMatches(item.russianTitle||item.title);
   const exact=rankMatches(matches,item.russianTitle||item.title)[0];
   if(!exact){

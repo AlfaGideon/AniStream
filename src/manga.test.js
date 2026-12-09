@@ -97,3 +97,38 @@ test('chapter pages resolve against the returned node', async t => {
   assert.equal(pageFallbackUrl({}), '');
   assert.equal(coverUrl('id', ''), '');
 });
+
+test('a MangaDex card carries a real cover and a colour label', async () => {
+  const { fromMangaDex } = await import('./manga.js');
+  const card = fromMangaDex({
+    id: 'abc',
+    attributes: {
+      title: { ru: 'Цветной вебтун' },
+      tags: [{ attributes: { name: { en: 'Full Color' } } }, { attributes: { name: { en: 'Webtoon' } } }],
+      availableTranslatedLanguages: ['ru'],
+      lastChapter: '12',
+    },
+    relationships: [{ type: 'cover_art', attributes: { fileName: 'cover.png' } }],
+  });
+  assert.match(card.cover, /uploads\.mangadex\.org\/covers\/abc\/cover\.png\.512\.jpg$/);
+  assert.ok(card.coverFallbacks.length >= 1, 'covers need a fallback for 404s');
+  assert.equal(card.colored, true);
+  assert.equal(card.webtoon, true);
+  assert.match(card.label, /ЦВЕТНАЯ/);
+});
+
+test('a plain black-and-white manga is not marked as colour', async () => {
+  const { fromMangaDex } = await import('./manga.js');
+  const card = fromMangaDex({
+    id: 'def',
+    attributes: {
+      title: { ru: 'Манга' },
+      tags: [{ attributes: { name: { en: 'Action' } } }],
+      availableTranslatedLanguages: ['ru'],
+    },
+    relationships: [],
+  });
+  assert.equal(card.colored, false);
+  assert.equal(card.webtoon, false);
+  assert.match(card.label, /МАНГА/);
+});
