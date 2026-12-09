@@ -63,6 +63,7 @@ jobs:
       - name: Test and build web app
         run: |
           npm ci
+          npm run check:secrets
           npm test
           npm run build
 
