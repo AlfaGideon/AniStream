@@ -4,6 +4,9 @@ import { APP_VERSION, APP_BUILD, checkForUpdate, installUpdate } from './app-upd
 import { youtubeEmbed, vkEmbed, rutubeEmbed, kodikEmbed, amediaEmbed } from './media-links.js';
 import { buildWatchPlan, nextEpisodeLabel } from './watch-links.js';
 import { fetchRussianTitles } from './localization.js';
+import { withDeadline } from './http.js';
+import { resolveCoverImage, nativeCovers, releaseCovers } from './cover-images.js';
+import { sanitizeNickname, profileInitials, avatarKind, checkImageFile, backgroundStyle, accentById, ACCENTS, watchStats, formatMinutes, achievements, dailyPick } from './profile.js';
 import { readProgress, writeProgress, upsertProgress, removeProgress, resumeLabel, progressPercent } from './progress.js';
 import { fetchTmdbFeed, fetchTmdbTitle } from './tmdb.js';
 import { fetchAnilibriaTitle, findAnilibriaMatches, rankMatches, isSameStory } from './anilibria.js';
@@ -13,7 +16,7 @@ import { readCatalogCache, writeCatalogCache, describeCatalogCache, clearCatalog
 import { searchManga, fetchMangaTitle, fetchChapterPages, pageFallbackUrl, fetchMangaTags, IMAGE_REFERER, MANGA_UA } from './remanga.js';
 import { TAG_GROUP_LABELS, tagLabel, COLOR_OPTIONS, FORMAT_OPTIONS, mangaFiltersActive, mangaFilterSummary, applyLocalMangaFilters, colorTagIds } from './manga-filters.js';
 import { resolvePageImage, releasePageImages } from './page-images.js';
-import { choosePlaybackPath, mediaErrorMessage, mseSupported } from './player-strategy.js';
+import { choosePlaybackPath, mediaErrorMessage, mseSupported, manifestUrl, hlsConfig } from './player-strategy.js';
 import { loadRustCore, filterCards } from './rust-core.js';
 import { connectVk, disconnectVk, getVkAccessToken, refreshVkAccessToken, initializeVkAuth, isVkConnected } from './vk-auth.js';
 import { App as CapacitorApp } from '@capacitor/app';
@@ -27,12 +30,17 @@ const state = {
   settings: { autoplay: false, quality: 'Авто', theme: 'Тёмная', blur: true, notifications: true, youtubeApiKey: '', region: 'RU', playableOnly: true, cacheFirst: true, floatingPlayer: true, rememberPosition: true, readerRtl: false, readerZoom: 'По ширине' }, settingsTab: 'general', catalogCacheInfo: '', readerPanels: null, readerTheme: 'dark',
   mangaGenres: [], mangaColor: '', mangaFormat: '', mangaTags: [], mangaTagsState: 'idle', mangaTagQuery: '',
   playSource: 'Все источники', titleTrailerSound: false, episodePicker: false,
+  // Profile personalisation lives on its own screen and in its own storage key:
+  // a nickname and an animated avatar are bigger than the settings blob, and a
+  // quota error there must never take the settings down with it.
+  profile: { nickname: '', motto: '', avatar: '', avatarType: '', background: '', backgroundDim: 62, accent: 'blue' },
+  profileError: '', profileSaved: false,
   // In-app source search: the answer to «Найти вручную», which must never leave
   // the app for a third-party website.
   sourceSearch: { source: '', query: '', queryKey: '', status: 'idle', items: [], message: '', error: '' },
 };
 const app = document.querySelector('#app');
-const STORE = { saved: 'anistream-saved-v2', adult: 'anistream-adult-enabled', settings: 'anistream-settings-v2' };
+const STORE = { saved: 'anistream-saved-v2', adult: 'anistream-adult-enabled', settings: 'anistream-settings-v2', profile: 'anistream-profile-v1' };
 const VIDEO_GENRE_TERMS={Action:'боевик',Adventure:'приключения',Comedy:'комедия',Drama:'драма',Fantasy:'фэнтези',Horror:'ужасы',Mystery:'детектив',Romance:'романтика','Sci-Fi':'фантастика','Slice of Life':'повседневность',Sports:'спорт',Supernatural:'сверхъестественное',Thriller:'триллер',Psychological:'психологический',Mecha:'меха',Music:'музыка',Historical:'исторический',School:'школа',Magic:'магия'};
 try {
   for (const item of JSON.parse(localStorage.getItem(STORE.saved) || '[]')) state.saved.set(item.id, item);
@@ -40,6 +48,7 @@ try {
   state.settings = { ...state.settings, ...JSON.parse(localStorage.getItem(STORE.settings) || '{}') };
 } catch { /* Use defaults when local storage is unavailable or malformed. */ }
 loadReaderTheme();
+loadProfile();
 if (Object.hasOwn(state.settings,'vkAccessToken')) {
   delete state.settings.vkAccessToken;
   try { localStorage.setItem(STORE.settings,JSON.stringify(state.settings)); } catch { /* credentials are not retained in plain settings */ }
@@ -53,6 +62,46 @@ function applyTheme(){
   document.documentElement.dataset.theme=dark?'dark':'light';
 }
 applyTheme();
+
+/** Reads the stored profile; a broken blob must not break the app. */
+function loadProfile(){
+  try {
+    const saved=JSON.parse(localStorage.getItem(STORE.profile)||'{}');
+    if(saved&&typeof saved==='object')state.profile={...state.profile,...saved};
+  } catch { /* a corrupt profile falls back to defaults */ }
+  state.profile.nickname=sanitizeNickname(state.profile.nickname);
+  applyProfileChrome();
+}
+function saveProfile(){
+  try { localStorage.setItem(STORE.profile,JSON.stringify(state.profile)); return true; }
+  catch { state.profileError='Не хватило места на устройстве. Уменьшите картинку и попробуйте снова.'; return false; }
+}
+/**
+ * Paints the profile everywhere it is visible: the app background, the accent
+ * colour variables and the two avatar buttons. Runs after every render too,
+ * because render() replaces the whole shell.
+ */
+function applyProfileChrome(){
+  const p=state.profile;
+  const accent=accentById(p.accent);
+  const root=document.documentElement;
+  root.style.setProperty('--red',accent.color);
+  root.style.setProperty('--accent',accent.color);
+  root.style.setProperty('--red2',accent.soft);
+  root.style.setProperty('--accent2',accent.soft);
+  const dim=Number.isFinite(Number(p.backgroundDim))?Number(p.backgroundDim):62;
+  const style=backgroundStyle(p.background,{dim});
+  root.style.setProperty('--profile-background',style||'none');
+  document.body.classList.toggle('has-profile-background',Boolean(style));
+}
+/** Avatar markup for a given size; an animated GIF/WebP is shown as-is. */
+function avatarMarkup(className='avatar'){
+  const p=state.profile;
+  const kind=avatarKind(p.avatar,p.avatarType);
+  if(kind==='initials')return `<span class="${className}">${esc(profileInitials(p.nickname))}</span>`;
+  return `<span class="${className} has-image ${kind==='animated'?'is-live':''}"><img src="${esc(p.avatar)}" alt="Аватар${p.nickname?': '+esc(p.nickname):''}"></span>`;
+}
+const profileName=()=>state.profile.nickname||'Мой профиль';
 
 const icon = (name, size=20) => {
   const paths = {
@@ -91,7 +140,7 @@ function card(item, i=0) {
   const episodes=episodeAvailability(item);
   const title=item.russianTitle||item.title;
   return `<article class="poster-card ${hidden?'adult-blur':''}" data-open="${esc(item.id)}" style="--order:${i}">
-    <div class="poster-art ${item.isAdult?'adult-poster':''}">${image?`<img class="cover-image" src="${esc(image)}" alt="Обложка: ${esc(title)}" loading="lazy" referrerpolicy="no-referrer" data-cover-fallbacks="${esc((item.coverFallbacks||[]).join('|'))}" onerror="const list=(this.dataset.coverFallbacks||'').split('|').filter(Boolean);const next=list.shift();if(next&&next!==this.src){this.dataset.coverFallbacks=list.join('|');this.src=next;}else{this.closest('.poster-art').classList.add('cover-failed');this.remove();}">`:`<span class="cover-placeholder">${icon(item.type==='Аниме'||item.mediaType==='VIDEO'?'play':'book',34)}</span>`}
+    <div class="poster-art ${item.isAdult?'adult-poster':''}">${image?`<img class="cover-image lazily-loaded" src="${nativeCovers()?'':esc(image)}" ${nativeCovers()?`data-cover-src="${esc(image)}"`:''} alt="Обложка: ${esc(title)}" loading="lazy" referrerpolicy="no-referrer" data-cover-fallbacks="${esc((item.coverFallbacks||[]).join('|'))}">`:`<span class="cover-placeholder">${icon(item.type==='Аниме'||item.mediaType==='VIDEO'?'play':'book',34)}</span>`}
       <span class="card-label ${item.isAdult?'adult-tag':''} ${item.mediaType==='MANGA'&&item.colored?'is-colored':''}">${item.mediaType==='MANGA'&&item.colored?'ЦВЕТНАЯ · MANGADEX':labelFor(item)}</span>
       ${episodes?`<span class="card-availability" title="Официальные серии/ссылки найдены">${icon('play',11)} ${esc(episodes)}</span>`:''}${tmdbBadge(item)?`<span class="card-provider" title="Официальный стриминг">${tmdbBadge(item)}</span>`:''}
       <button class="save-btn ${saved?'is-saved':''}" data-save="${esc(item.id)}" aria-label="${saved?'Убрать из избранного':'В избранное'}" aria-pressed="${saved}">${icon('heart',17)}</button>
@@ -202,26 +251,28 @@ function render() {
   const canLoadMore = state.page !== 'saved' && state.hasNext && !state.error;
   app.innerHTML = `<div class="app-shell">
     <aside class="sidebar"><a class="brand" href="#" data-page="home"><span class="brand-mark">${icon('play',19)}</span><span>Ani<span>Stream</span></span></a>
-      <div class="side-label">МЕНЮ</div><nav class="side-nav"><button class="nav-item ${state.page==='home'?'active':''}" data-page="home">${icon('home')}<span>Главная</span></button><button class="nav-item ${state.page==='catalog'?'active':''}" data-page="catalog">${icon('grid')}<span>Каталог</span></button><button class="nav-item ${state.page==='manga'?'active':''}" data-page="manga">${icon('book')}<span>Манга и ранобэ</span></button><button class="nav-item ${state.page==='saved'?'active':''}" data-page="saved">${icon('bookmark')}<span>Мой список</span><span class="nav-count">${state.saved.size||''}</span></button></nav>
+      <div class="side-label">МЕНЮ</div><nav class="side-nav"><button class="nav-item ${state.page==='home'?'active':''}" data-page="home">${icon('home')}<span>Главная</span></button><button class="nav-item ${state.page==='catalog'?'active':''}" data-page="catalog">${icon('grid')}<span>Каталог</span></button><button class="nav-item ${state.page==='manga'?'active':''}" data-page="manga">${icon('book')}<span>Манга и ранобэ</span></button><button class="nav-item ${state.page==='saved'?'active':''}" data-page="saved">${icon('bookmark')}<span>Мой список</span><span class="nav-count">${state.saved.size||''}</span></button><button class="nav-item ${state.page==='profile'?'active':''}" data-page="profile">${icon('sliders')}<span>Профиль</span></button></nav>
       <div class="side-label collection-label">ИСТОЧНИКИ</div><div class="collection source-collection" data-info="sources"><div class="collection-icon">◎</div><div><b>AniList · Jikan · Kitsu</b><span>Каталоги · VK Видео · YouTube</span></div><span class="collection-dot"></span></div><div class="side-spacer"></div>
       <div class="side-promo"><span class="promo-spark">✦</span><b>Одна история.<br>Целая вселенная.</b><p>Открытые связи аниме, манги и ранобэ из каталога.</p><button data-page="catalog">Исследовать ${icon('chevron',15)}</button></div>
-      <button class="profile" data-settings><span class="avatar">AS</span><span><b>Мой профиль</b><small>Настройки на устройстве</small></span><span class="profile-dots">···</span></button>
+      <button class="profile" data-page="profile">${avatarMarkup('avatar')}<span><b>${esc(profileName())}</b><small>${state.profile.nickname?'Профиль и оформление':'Настроить профиль'}</small></span><span class="profile-dots">···</span></button>
     </aside>
-    <main class="main-area"><header class="topbar"><div class="mobile-brand"><span class="brand-mark">${icon('play',17)}</span>Ani<span>Stream</span></div><div class="breadcrumb"><span>Главная</span><span class="crumb-divider">/</span><b>${state.page==='home'?'Для вас':state.page==='saved'?'Мой список':state.page==='manga'?'Манга и ранобэ':'Каталог'}</b></div>
-      <label class="search-box">${icon('search',18)}<input id="search" placeholder="Название аниме, манги или видео…" value="${esc(state.query)}"><kbd>⌘ K</kbd><button class="clear-search ${state.query?'visible':''}" data-clear aria-label="Очистить">${icon('close',14)}</button></label><button class="icon-btn notification" aria-label="Источники" data-info="sources">${icon('bell')}<i></i></button><button class="top-avatar" data-settings>AS</button>
-    </header><div class="mobile-nav"><button data-page="home" class="${state.page==='home'?'active':''}">${icon('home',18)}<span>Главная</span></button><button data-page="catalog" class="${state.page==='catalog'?'active':''}">${icon('grid',18)}<span>Каталог</span></button><button data-page="manga" class="${state.page==='manga'?'active':''}">${icon('book',18)}<span>Манга</span></button><button data-page="saved" class="${state.page==='saved'?'active':''}">${icon('bookmark',18)}<span>Список</span></button></div>
-      <div class="page-content">${home?hero(primary):''}${toolbar()}${state.warning?`<div class="source-warning">${esc(state.warning)}</div>`:''}<div class="catalog-grid">${cards(gridItems)}</div>${statusBlock()}${canLoadMore?`<div class="load-more-wrap"><button class="secondary-btn" data-load-more ${state.loading?'disabled':''}>${state.loading?'Загружаем…':'Загрузить ещё'}</button></div>`:''}
+    <main class="main-area"><header class="topbar"><div class="mobile-brand"><span class="brand-mark">${icon('play',17)}</span>Ani<span>Stream</span></div><div class="breadcrumb"><span>Главная</span><span class="crumb-divider">/</span><b>${state.page==='home'?'Для вас':state.page==='saved'?'Мой список':state.page==='manga'?'Манга и ранобэ':state.page==='profile'?'Профиль':'Каталог'}</b></div>
+      <label class="search-box">${icon('search',18)}<input id="search" placeholder="Название аниме, манги или видео…" value="${esc(state.query)}"><kbd>⌘ K</kbd><button class="clear-search ${state.query?'visible':''}" data-clear aria-label="Очистить">${icon('close',14)}</button></label><button class="icon-btn notification" aria-label="Источники" data-info="sources">${icon('bell')}<i></i></button><button class="top-avatar" data-page="profile" aria-label="Профиль">${avatarMarkup('top-avatar')}</button>
+    </header><div class="mobile-nav"><button data-page="home" class="${state.page==='home'?'active':''}">${icon('home',18)}<span>Главная</span></button><button data-page="catalog" class="${state.page==='catalog'?'active':''}">${icon('grid',18)}<span>Каталог</span></button><button data-page="manga" class="${state.page==='manga'?'active':''}">${icon('book',18)}<span>Манга</span></button><button data-page="saved" class="${state.page==='saved'?'active':''}">${icon('bookmark',18)}<span>Список</span></button><button data-page="profile" class="${state.page==='profile'?'active':''}">${icon('sliders',18)}<span>Профиль</span></button></div>
+      <div class="page-content">${state.page==='profile'?profileScreen():`${home?hero(primary):''}${toolbar()}${state.warning?`<div class="source-warning">${esc(state.warning)}</div>`:''}<div class="catalog-grid">${cards(gridItems)}</div>${statusBlock()}${canLoadMore?`<div class="load-more-wrap"><button class="secondary-btn" data-load-more ${state.loading?'disabled':''}>${state.loading?'Загружаем…':'Загрузить ещё'}</button></div>`:''}
       ${home?continueSection():''}
       ${home?tmdbSection():''}
       ${home?section('Следующая глава или серия','Продолжайте открывать миры из связанных каталогов',items.slice(1,5),'Каталог'):''}
       ${home?adultSection():''}
       <footer class="footer"><span>© AniStream</span><span>Каталог обновляется из подключённых источников <b>✦</b></span><span><a href="#" data-info="sources">Источники и данные</a><a href="#" data-info="privacy">Конфиденциальность</a></span></footer>
-      </div></main><div id="floating-player" class="pi-window ${state.player.floating?'open':''}" ${state.player.floating?'':'hidden'}>
+      </div>`}</main><div id="floating-player" class="pi-window ${state.player.floating?'open':''}" ${state.player.floating?'':'hidden'}>
         <div class="pi-head"><span>${icon('play',13)} ${esc(state.player.title||state.modal?.item?.russianTitle||state.modal?.item?.title||'AniStream')}</span><button class="pi-close" data-float-close aria-label="Остановить">${icon('close',14)}</button></div>
         <div class="pi-body"></div>
         <div class="pi-foot"><button class="text-link" data-float>${state.modal?'Закрепить в окне':'Открыть плеер'}</button></div>
       </div>${state.modal?renderModal():''}</div>`;
   bind();
+  bindCoverImages();
+  applyProfileChrome();
   // The <video> node is created once and moved into the freshly rendered stage:
   // re-creating it would orphan the running HLS session, so the stream played in
   // a detached element and the user saw a player that never started.
@@ -234,6 +285,80 @@ function render() {
   else if(state.modal?.type==='watch'&&!state.player.floating&&floatHost?.contains(getPlayerVideo())&&stage)stage.append(getPlayerVideo());
   if (keepFocus) { const input=document.querySelector('#search'); input?.focus(); input?.setSelectionRange(cursor,cursor); }
 }
+
+/**
+ * The profile screen ("Мой профиль"): nickname, live avatar, app background,
+ * accent, viewing statistics and achievements.
+ *
+ * The brief was literal: «кастомизировать раздел профиля — живая аватарка, фон,
+ * ник и что-то интересное». Everything here is stored on the device only.
+ */
+function profileScreen(){
+  const p=state.profile;
+  const stats=watchStats(state.progress,[...state.saved.values()]);
+  const badges=achievements(stats,p);
+  const kind=avatarKind(p.avatar,p.avatarType);
+  const pick=dailyPick(state.items);
+  const accent=accentById(p.accent);
+  const background=p.background?backgroundStyle(p.background,{dim:p.backgroundDim}):'';
+  const unlocked=badges.filter(badge=>badge.unlocked).length;
+  return `<section class="profile-screen">
+    <div class="profile-hero" style="${background?`${background};`:''}${p.background?'background-size:cover;background-position:center;':''}">
+      <div class="profile-hero-inner">
+        <div class="profile-avatar-block">
+          ${avatarMarkup('profile-avatar')}
+          <label class="profile-avatar-pick" title="Сменить аватар">${icon('plus',16)}<input type="file" accept="image/*" data-profile-avatar aria-label="Сменить аватар"></label>
+        </div>
+        <div class="profile-identity">
+          <span class="modal-overline">ПРОФИЛЬ ANISTREAM</span>
+          <h1>${esc(p.nickname||'Без ника')}</h1>
+          <p>${esc(p.motto||'Смотрю аниме прямо в приложении · HLS AniLibria')}</p>
+          <div class="profile-avatar-note">${kind==='animated'?'Аватар анимированный — GIF и WebP проигрываются в профиле':kind==='image'?'Статичный аватар':'Аватар по нику: буквы из вашего имени'}</div>
+        </div>
+        <div class="profile-hero-actions">
+          <button class="secondary-btn small" data-settings>Настройки приложения</button>
+          ${p.avatar?`<button class="text-link" data-profile-avatar-clear>Убрать аватар</button>`:''}
+        </div>
+      </div>
+    </div>
+    ${state.profileError?`<div class="provider-error">${esc(state.profileError)}</div>`:''}
+    ${state.profileSaved?'<div class="update-result available">Профиль сохранён на устройстве.</div>':''}
+    <div class="profile-grid">
+      <section class="profile-card">
+        <div class="profile-card-head"><span class="modal-overline">КАК ВАС ЗОВУТ</span></div>
+        <label class="profile-field"><span>Ник</span><input id="profile-nickname" maxlength="24" data-profile-nickname value="${esc(p.nickname)}" placeholder="Например, Гоша Кот"></label>
+        <label class="profile-field"><span>Статус</span><input id="profile-motto" maxlength="60" data-profile-motto value="${esc(p.motto)}" placeholder="Что вы сейчас смотрите"></label>
+        <div class="profile-save-row"><button class="primary-btn small" data-profile-save>Сохранить</button><small>Хранится только на этом устройстве</small></div>
+      </section>
+      <section class="profile-card">
+        <div class="profile-card-head"><span class="modal-overline">ОФОРМЛЕНИЕ</span><small>${ACCENTS.length} акцента</small></div>
+        <div class="profile-accents">${ACCENTS.map(item=>`<button class="accent-dot ${p.accent===item.id?'selected':''}" data-profile-accent="${item.id}" title="${esc(item.label)}" aria-label="Акцент: ${esc(item.label)}" style="--dot:${item.color}"></button>`).join('')}</div>
+        <div class="profile-background-row">
+          <label class="secondary-btn small profile-upload">Фон приложения<input type="file" accept="image/*" data-profile-background aria-label="Свой фон приложения"></label>
+          ${p.background?'<button class="text-link" data-profile-background-clear>Убрать фон</button>':'<small>Картинка на весь экран</small>'}
+        </div>
+        <label class="profile-field profile-dim"><span>Затемнение фона<em>${esc(String(p.backgroundDim))}%</em></span><input type="range" min="0" max="90" value="${esc(String(p.backgroundDim))}" data-profile-dim></label>
+        <small class="profile-hint">Затемнение держит текст читаемым поверх любой картинки.</small>
+      </section>
+      <section class="profile-card">
+        <div class="profile-card-head"><span class="modal-overline">ВАШИ ЦИФРЫ</span><small>локально</small></div>
+        <div class="profile-stats">
+          <div><b>${esc(String(stats.titles))}</b><span>тайтлов начато</span></div>
+          <div><b>${esc(String(stats.episodes))}</b><span>серий открыто</span></div>
+          <div><b>${esc(formatMinutes(stats.minutes))}</b><span>просмотрено</span></div>
+          <div><b>${esc(String(stats.saved))}</b><span>в списке</span></div>
+        </div>
+      </section>
+      <section class="profile-card">
+        <div class="profile-card-head"><span class="modal-overline">ДОСТИЖЕНИЯ</span><small>${unlocked}/${badges.length}</small></div>
+        <div class="profile-badges">${badges.map(badge=>`<div class="profile-badge ${badge.unlocked?'unlocked':''}"><span>${badge.unlocked?'✦':'○'}</span><div><b>${esc(badge.title)}</b><small>${esc(badge.note)}</small></div></div>`).join('')}</div>
+      </section>
+      ${pick?`<section class="profile-card profile-tonight"><div class="profile-card-head"><span class="modal-overline">ЧТО ПОСМОТРЕТЬ СЕГОДНЯ</span><small>выбор дня</small></div><div class="profile-tonight-row">${pick.cover?`<img src="${esc(safeUrl(pick.cover))}" alt="" loading="lazy" referrerpolicy="no-referrer">`:''}<div><b>${esc(pick.russianTitle||pick.title||'')}</b><small>${esc(pick.year||'')} · ${esc(pick.genres?.slice(0,2).join(' · ')||pick.type||'')}</small></div></div><button class="primary-btn small" data-watch="${esc(pick.id)}">${icon('play',15)} Открыть</button></section>`:''}
+    </div>
+    <div class="profile-foot-note">Ник, аватар, фон и акцент хранятся в памяти этого устройства и никуда не отправляются. Акцентный цвет — ${esc(accent.label.toLowerCase())}.</div>
+  </section>`;
+}
+
 function tmdbSection(){
   const { items, available, loading, generatedAt, region }=state.tmdb;
   if(!available){
@@ -535,9 +660,13 @@ function renderModal() {
     const platformSection=plan.search.length?`<details class="watch-block collapsible" open><summary><span class="modal-overline">НАЙТИ ВРУЧНУЮ · ВНУТРИ ПРИЛОЖЕНИЯ</span><small>поиск по «${esc(title)}»</small></summary>${sourceSearchBlock(t,{bare:true})}</details>`:'';
 
     const floating=Boolean(player.floating);
+    // Quality switch: a device that refuses 1080p can still play the same
+    // episode in 720p/480p without leaving the player.
+    const variants=(currentEpisode?.variants||[]).filter(variant=>variant.url);
+    const qualityBar=variants.length>1?`<div class="quality-bar" role="group" aria-label="Качество">${variants.map(variant=>`<button class="quality-chip ${variant.url===currentEpisode.hls?'selected':''}" data-quality="${esc(variant.url)}">${esc(variant.quality)}</button>`).join('')}</div>`:'';
     const floatingButton=isMangaCard?'':`<button class="text-link floating-btn" data-float>${floating?'Закрепить в окне':'Плавающий плеер (PiP)'}</button>`;
     return `<div class="modal-backdrop ${floating?'is-floating':''}" data-dismiss><section class="modal player-modal ${floating?'player-floating':''}" role="dialog" aria-modal="true"><div class="player-top"><span class="player-brand">${icon('play',16)} AniStream <i>·</i> ${esc(title)}</span>${floatingButton}<button class="close-btn" data-close>${icon('close')}</button></div>
-      ${isVideoResult?'':`${sourceLine}${controls}${playerState}`}
+      ${isVideoResult?'':`${sourceLine}${qualityBar}${controls}${playerState}`}
       ${isMangaCard?'':`<div class="owned-player"><div id="player-stage" class="player-stage"></div><div id="media-embed" class="media-embed" ${(t.videoEmbedUrl||embedUrl)?'style="display:block"':''}>${(embedUrl||t.videoEmbedUrl)?`<iframe src="${esc(safeUrl(embedUrl||t.videoEmbedUrl))}" title="${esc(t.title)}" allow="autoplay; encrypted-media; picture-in-picture; fullscreen" allowfullscreen referrerpolicy="strict-origin-when-cross-origin"></iframe>`:''}</div>${inApp?'':`<div class="owned-player-empty ${(t.videoEmbedUrl||embedUrl)?'is-hidden':''}"><span>${icon('play',28)}</span><b>${isVideoResult?'Видео-карточка':'Плеер AniStream'}</b><small>${isVideoResult?'Открой карточку, чтобы воспроизвести видео внутри приложения':'Выбери серию выше, если она доступна, или открой источник'}</small></div>`}</div>`}
       ${fallbackSection}${officialSection}${platformSection}
       </section></div>`;
@@ -594,10 +723,78 @@ loadRustCore().catch(()=>{});
     state.player={...state.player,status:'ready',error:'',source:'RuTube',embedUrl:el.dataset.rutubeEmbed||''};
     render();
   }));
+
+  // ── Profile ────────────────────────────────────────────────────────────────
+  document.querySelectorAll('[data-profile-nickname]').forEach(el=>el.addEventListener('input',()=>{
+    // Typing updates the preview live, saving is explicit so a half-typed
+    // nickname never becomes the stored one.
+    state.profile.nickname=sanitizeNickname(el.value);
+    const title=document.querySelector('.profile-identity h1');
+    if(title)title.textContent=state.profile.nickname||'Без ника';
+    state.profileSaved=false;
+  }));
+  document.querySelectorAll('[data-profile-motto]').forEach(el=>el.addEventListener('input',()=>{
+    state.profile.motto=String(el.value||'').slice(0,60);
+    state.profileSaved=false;
+  }));
+  document.querySelectorAll('[data-profile-save]').forEach(el=>el.addEventListener('click',()=>{
+    state.profileError='';
+    const ok=saveProfile();
+    state.profileSaved=ok;
+    applyProfileChrome();
+    render();
+  }));
+  document.querySelectorAll('[data-profile-accent]').forEach(el=>el.addEventListener('click',()=>{
+    state.profile.accent=el.dataset.profileAccent||'blue';
+    saveProfile();applyProfileChrome();render();
+  }));
+  document.querySelectorAll('[data-profile-dim]').forEach(el=>el.addEventListener('change',()=>{
+    state.profile.backgroundDim=Math.max(0,Math.min(90,Number(el.value)||0));
+    saveProfile();applyProfileChrome();render();
+  }));
+  const readImage=(file,kind)=>{
+    const check=checkImageFile({type:file?.type||'',size:file?.size||0},{kind});
+    if(!check.ok){state.profileError=check.reason;state.profileSaved=false;render();return;}
+    const reader=new FileReader();
+    reader.onerror=()=>{state.profileError='Не удалось прочитать файл. Выберите картинку поменьше.';render();};
+    reader.onload=()=>{
+      // A data URL keeps an animated GIF/WebP animated; a canvas round-trip
+      // would flatten it to a still frame.
+      const value=String(reader.result||'');
+      if(kind==='avatar'){state.profile.avatar=value;state.profile.avatarType=file.type||'';}
+      else {state.profile.background=value;state.profile.backgroundDim=Math.max(35,state.profile.backgroundDim||62);}
+      state.profileError='';
+      state.profileSaved=saveProfile();
+      applyProfileChrome();
+      render();
+    };
+    reader.readAsDataURL(file);
+  };
+  document.querySelectorAll('[data-profile-avatar]').forEach(el=>el.addEventListener('change',()=>{
+    const file=el.files?.[0];
+    if(file)readImage(file,'avatar');
+  }));
+  document.querySelectorAll('[data-profile-background]').forEach(el=>el.addEventListener('change',()=>{
+    const file=el.files?.[0];
+    if(file)readImage(file,'background');
+  }));
+  document.querySelectorAll('[data-profile-avatar-clear]').forEach(el=>el.addEventListener('click',()=>{
+    state.profile.avatar='';state.profile.avatarType='';saveProfile();state.profileSaved=true;render();
+  }));
+  document.querySelectorAll('[data-profile-background-clear]').forEach(el=>el.addEventListener('click',()=>{
+    state.profile.background='';saveProfile();applyProfileChrome();state.profileSaved=true;render();
+  }));
   document.querySelectorAll('[data-retry-catalog]').forEach(el=>el.addEventListener('click',()=>{state.error='';loadCatalog(true);}));
   document.querySelectorAll('[data-source-search]').forEach(el=>el.addEventListener('click',e=>{e.preventDefault();e.stopPropagation();const item=state.modal?.item;if(item)runSourceSearch(item,el.dataset.sourceSearch);}));
   document.querySelectorAll('[data-source-open]').forEach(el=>el.addEventListener('click',e=>{e.preventDefault();e.stopPropagation();openSourceResult(el.dataset.sourceOpen);}));
   document.querySelectorAll('[data-provider-play]').forEach(el=>el.addEventListener('click',()=>{const link=state.providerLinks[Number(el.dataset.providerPlay)];if(link){state.providerEmbed=link;state.vkSearchOpen=false;render();}}));
+  document.querySelectorAll('[data-quality]').forEach(el=>el.addEventListener('click',()=>{
+    const item=state.modal?.item,url=el.dataset.quality||'';
+    if(!item||!url)return;
+    state.player={...state.player,status:'loading',error:''};
+    render();
+    playStream(url,{title:item.title});
+  }));
   document.querySelectorAll('[data-episode-index]').forEach(el=>el.addEventListener('click',()=>{
     const item=state.modal?.item;
     if(!item)return;
@@ -926,6 +1123,56 @@ function attachPageImage(figure,url,mirror,index){
     .catch(()=>image.onerror());
 }
 
+
+/**
+ * Fills every catalogue card with a cover that actually displays.
+ *
+ * Two reasons the grid used to show only the first few posters:
+ *   • `onerror` was an inline handler, which the WebView's CSP silently drops,
+ *     so a rejected cover never advanced to its fallback URL;
+ *   • in the APK a poster host answers a bare <img> request with 403 (no
+ *     Referer), and only a few images were already in the HTTP cache.
+ * Here covers are bound lazily (a card outside the viewport is not downloaded
+ * yet) and, in the APK, fetched natively with the host's own Referer.
+ */
+let coverObserver=null;
+let coverObserverRoot=null;
+function bindCoverImages(){
+  const images=[...document.querySelectorAll('img[data-cover-src]:not([data-cover-bound])')];
+  if(!images.length)return;
+  const load=img=>{
+    img.dataset.coverBound='1';
+    const original=img.dataset.coverSrc||'';
+    const fallbacks=(img.dataset.coverFallbacks||'').split('|').filter(Boolean);
+    const candidates=[original,...fallbacks].filter((url,index,list)=>url&&list.indexOf(url)===index);
+    let index=0;
+    const attempt=()=>{
+      const url=candidates[index++];
+      if(!url){img.closest('.poster-art')?.classList.add('cover-failed');img.remove();return;}
+      resolveCoverImage(url).then(src=>{img.src=src;img.dataset.coverActive=url;})
+        .catch(()=>attempt());
+    };
+    img.addEventListener('error',attempt);
+    attempt();
+  };
+  if(!nativeCovers()){images.forEach(load);return;}
+  if(!('IntersectionObserver' in window)){images.forEach(load);return;}
+  if(coverObserverRoot!==undefined&&coverObserverRoot!==document.body){
+    coverObserver?.disconnect();
+    coverObserver=null;
+  }
+  coverObserver ||= new IntersectionObserver(entries=>{
+    for(const entry of entries){
+      if(!entry.isIntersecting)continue;
+      coverObserver.unobserve(entry.target);
+      load(entry.target);
+    }
+  },{rootMargin:'300px'});
+  // The grid scrolls with the page, not inside a container, so the viewport is
+  // the right root; `root === null` means exactly that.
+  images.forEach(img=>coverObserver.observe(img));
+}
+
 function pumpPageImages(){
   const view=document.querySelector('[data-reader-scroll]');
   if(!view)return;
@@ -1173,6 +1420,13 @@ async function playProvidedMedia() {
   if(message)message.textContent='';
 }
 let activeHls=null;
+/** Playlist bytes handed to hls.js as a local object URL (revoked on switch). */
+let activeBlobUrl='';
+function releasePlaylistBlob(){
+  if(!activeBlobUrl)return;
+  try { URL.revokeObjectURL(activeBlobUrl); } catch { /* already released */ }
+  activeBlobUrl='';
+}
 function bindPlayerProgress(item){
   const video=getPlayerVideo();
   if(!video||!item)return;
@@ -1188,39 +1442,106 @@ function bindPlayerProgress(item){
   video.addEventListener('ended',()=>saveProgressEntry(item.id,{lastPosition:Math.floor(video.duration)||0,duration:Math.floor(video.duration)||0}));
 }
 
-/** Fallback HLS engine for WebViews without native m3u8 support. */
+/**
+ * The HLS engine (hls.js with MSE).
+ *
+ * Why the manifest is fetched by the app itself first: the player used to call
+ * `loadSource()` and wait, and when the WebView silently refused the request the
+ * screen stayed on «Загружаем серию…» forever — no error, no clue. Now the
+ * manifest is requested with an explicit deadline, so the three possible
+ * outcomes are distinguishable and each gets its own honest message:
+ *   • the playlist answers       → play it through hls.js;
+ *   • it answers with 403/404    → the CDN refused the link (VBLL/VPN/region);
+ *   • it never answers           → the network (or the WebView) blocked it.
+ */
 async function playStreamViaHls(url,{startAt=0}={}){
   const video=getPlayerVideo();
   if(activeHls){activeHls.destroy();activeHls=null;}
+  releasePlaylistBlob();
   const fail=message=>{state.player={...state.player,status:'error',error:message};render();};
+  const manifest=manifestUrl(url);
+  const attemptId=(++playAttempt);
   try{
+    state.player={...state.player,status:'loading',error:''};render();
     const Hls=(await import('hls.js')).default;
-    if(!Hls.isSupported()){video.src=url;video.load();video.play().catch(()=>{});state.player={...state.player,status:'ready'};render();return;}
-    let networkRetries=0;
-    activeHls=new Hls({maxBufferLength:30,enableWorker:true});
-    activeHls.loadSource(url);
-    activeHls.attachMedia(video);
-    activeHls.on(Hls.Events.MANIFEST_PARSED,()=>{
-      state.player={...state.player,status:'ready',error:''};
-      if(startAt>2)video.currentTime=startAt;
-      video.play().catch(()=>{});
-      render();
+    let source=manifest;
+    if(Hls.isSupported()){
+      // The manifest is fetched by the app itself first, with a deadline.
+      // hls.js used to call loadSource() and wait: when the WebView silently
+      // refused the request the screen stayed on «Загружаем серию…» forever.
+      // Now a refusal and a timeout are both visible, and the bytes that already
+      // worked are handed to hls.js as a local playlist.
+      let playlist='';
+      try {
+        playlist=await withDeadline(fetchPlaylistText(manifest),12000,'Манифест потока не ответил за 12 секунд');
+      } catch(error) {
+        if(error?.status) throw error;   // 403/404 is a definitive answer
+        playlist='';                      // a timeout is not: let hls.js try
+      }
+      if(state.modal?.type!=='watch'&&!state.player.floating)return;
+      if(attemptId!==playAttempt)return;
+      if(playlist){
+        // Kept until the next stream: revoking it earlier could pull the
+        // playlist from under hls.js while it loads the first fragment.
+        activeBlobUrl=URL.createObjectURL(new Blob([playlist],{type:'application/vnd.apple.mpegurl'}));
+        source=activeBlobUrl;
+      }
+      let networkRetries=0;
+      activeHls=new Hls(hlsConfig({maxBufferLength:30}));
+      activeHls.loadSource(source);
+      activeHls.attachMedia(video);
+      activeHls.on(Hls.Events.MANIFEST_PARSED,()=>{
+        // A late event from a stream the user already replaced must not touch
+        // the state of the new one.
+        if(attemptId!==playAttempt)return;
+        state.player={...state.player,status:'ready',error:''};
+        if(startAt>2)video.currentTime=startAt;
+        video.play().catch(()=>{});
+        render();
+        bindPlayerProgress(state.modal?.item);
+        watchStall(playlist ? 9000 : 18000, attemptId);
+      });
+      activeHls.on(Hls.Events.ERROR,(_event,data)=>{
+        if(!data||!data.fatal||attemptId!==playAttempt)return;
+        if(data.type===Hls.ErrorTypes.NETWORK_ERROR&&networkRetries<2){networkRetries+=1;activeHls.startLoad();return;}
+        const details=data.details?` (${data.details})`:'';
+        const reason=data.type===Hls.ErrorTypes.NETWORK_ERROR
+          ? 'сегменты не загрузились — CDN не отдал видео'
+          : data.type===Hls.ErrorTypes.MEDIA_ERROR
+            ? 'устройство не приняло поток (кодек/контейнер)'
+            : 'неизвестная ошибка потока';
+        fail(`Поток не открылся: ${reason}${details}. Попробуйте серию в другом качестве или другой источник ниже.`);
+      });
       bindPlayerProgress(state.modal?.item);
-    });
-    activeHls.on(Hls.Events.ERROR,(_event,data)=>{
-      if(!data||!data.fatal)return;
-      if(data.type===Hls.ErrorTypes.NETWORK_ERROR&&networkRetries<2){networkRetries+=1;activeHls.startLoad();return;}
-      // The reason matters: "не открылся" without detail was unactionable.
-      const details=data.details?` (${data.details})`:'';
-      const reason=data.type===Hls.ErrorTypes.NETWORK_ERROR
-        ? 'сеть/CDN не отдал манифест или сегменты'
-        : data.type===Hls.ErrorTypes.MEDIA_ERROR
-          ? 'устройство не приняло поток (кодек/контейнер)'
-          : 'неизвестная ошибка потока';
-      fail(`Поток не открылся: ${reason}${details}. Попробуйте другую серию или источник ниже.`);
-    });
-    bindPlayerProgress(state.modal?.item);
-  }catch(error){fail(`Не удалось запустить видео: ${error.message||'ошибка'}`);}
+      // The playlist is cached, so if a frame does not appear soon the problem
+      // is decoding, not the network — say that instead of spinning.
+      watchStall(playlist ? 9000 : 18000, attemptId);
+      return;
+    }
+    video.src=source;video.load();video.play().catch(()=>{});
+    state.player={...state.player,status:'ready'};render();
+    watchStall(15000,attemptId);
+  }catch(error){
+    const status=Number(error?.status)||0;
+    if(status===401||status===403){
+      fail('CDN AniLibria отказал в доступе к видео (403). Включите VPN с российским адресом и откройте серию снова.');
+    } else if(status===404){
+      fail('Этой серии больше нет на CDN AniLibria (404). Выберите другую серию.');
+    } else if(error?.code==='TIMEOUT'){
+      fail('Плеер не дождался ответа сети за 12 секунд. Проверьте подключение или включите VPN и нажмите на серию ещё раз.');
+    } else {
+      fail(`Не удалось запустить видео: ${error.message||'ошибка сети'}`);
+    }
+  }
+}
+
+/** Text of an HLS playlist, with the HTTP status attached to the error. */
+async function fetchPlaylistText(url){
+  const response=await fetch(url,{cache:'no-store',headers:{Accept:'application/vnd.apple.mpegurl,application/x-mpegURL,*/*'}});
+  if(!response.ok)throw Object.assign(new Error(`HTTP ${response.status}`),{status:response.status});
+  const text=await response.text();
+  if(!/#EXTM3U/.test(text))throw Object.assign(new Error('Ответ CDN — не HLS-манифест'),{status:415});
+  return text;
 }
 
 /**
@@ -1275,6 +1596,7 @@ async function leaveFloatingPlayer(){
 /** Stops the persistent player: it outlives the modal, so it must be silenced. */
 function stopPlayback() {
   if(activeHls){activeHls.destroy();activeHls=null;}
+  releasePlaylistBlob();
   if(document.pictureInPictureElement)document.exitPictureInPicture?.().catch(()=>{});
   state.player={...state.player,floating:false};
   if(!playerVideo)return;
@@ -1332,16 +1654,18 @@ async function playStream(url, { title='', startAt=0 } = {}) {
  * frame a few seconds after `play()`, the player says why instead.
  */
 let stallTimer=null;
-function watchStall(){
+let playAttempt=0;
+function watchStall(delay=9000,attempt=playAttempt){
   clearTimeout(stallTimer);
   stallTimer=setTimeout(()=>{
+    if(attempt!==playAttempt)return;
     const video=getPlayerVideo();
     if(state.player.status!=='ready'||!video.paused)return;
     if(video.readyState>=2||video.currentTime>0)return;
     const code=video.error?.code;
-    state.player={...state.player,status:'error',error:`${mediaErrorMessage(code)} Поток AniLibria не начал воспроизводиться — попробуйте другую серию или источник ниже.`};
+    state.player={...state.player,status:'error',error:`${mediaErrorMessage(code)} Поток не начал воспроизводиться: устройство скачало манифест, но не декодировало видео. Попробуйте качество 720p/480p или другой источник ниже.`};
     render();
-  },9000);
+  },delay);
 }
 
 /** Prepares in-app playback for an AniLibria title and starts the episode. */

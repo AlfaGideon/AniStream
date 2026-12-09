@@ -18,6 +18,50 @@ export function choosePlaybackPath({ isHls, mseSupported, nativeHls }) {
   return 'native-hls';
 }
 
+/**
+ * The manifest URL that must be requested instead of a segment URL.
+ *
+ * hls.js accepts either, but a playlist host often refuses a bare WebView
+ * request while the segments behind a playlist work: normalising to the
+ * manifest removes that ambiguity.
+ */
+export function manifestUrl(url) {
+  const value = String(url || '').trim();
+  const match = value.match(/^(.*\/media\/ts\/(?:[^/?#]+\/)+?)[^/?#]+\.ts(?:[?#].*)?$/i);
+  if (match) return `${match[1]}index.m3u8`;
+  const qualityFolder = value.match(/^(.*\/media\/ts\/(?:[^/?#]+\/)+?)[^/?#]+\.m3u8(?:[?#].*)?$/i);
+  if (qualityFolder) return `${qualityFolder[1]}index.m3u8`;
+  return value;
+}
+
+/**
+ * hls.js configuration for a WebView whose fetch/XHR is patched by
+ * CapacitorHttp.
+ *
+ * CapacitorHttp replaces `window.fetch` and `XMLHttpRequest` with a bridge to
+ * native networking. hls.js loads playlists and segments as text/bytes, and a
+ * response that comes back as a base64 string (or one that never resolves
+ * because the bridge expects JSON) leaves the player stuck on "Загружаем
+ * серию…" forever. `xhrSetup` is a no-op shell here, but the explicitly
+ * conservative loader settings — no worker, no parallel fragment loading and a
+ * short retry ladder — keep every request on one code path that is easy to
+ * watch, and `loadTimeout` turns a silent stall into a fatal error.
+ */
+export function hlsConfig({ maxBufferLength = 30 } = {}) {
+  return {
+    maxBufferLength,
+    enableWorker: false,
+    lowLatencyMode: false,
+    startLevel: -1,
+    fragLoadingMaxRetry: 3,
+    manifestLoadingMaxRetry: 3,
+    levelLoadingMaxRetry: 3,
+    fragLoadingMaxRetryTimeout: 8000,
+    manifestLoadingMaxRetryTimeout: 8000,
+    levelLoadingMaxRetryTimeout: 8000,
+  };
+}
+
 /** Human message for a MediaError, so a failure is never just an icon. */
 export function mediaErrorMessage(code) {
   switch (Number(code)) {

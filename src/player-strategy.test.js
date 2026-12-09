@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { choosePlaybackPath, mediaErrorMessage, mseSupported } from './player-strategy.js';
+import { choosePlaybackPath, mediaErrorMessage, mseSupported, manifestUrl, hlsConfig } from './player-strategy.js';
 
 test('HLS prefers hls.js when Media Source Extensions exist', () => {
   // The Android WebView case: canPlayType says "maybe", playback fails.
@@ -30,4 +30,26 @@ test('MSE detection is defensive', () => {
   assert.equal(mseSupported({ MediaSource: { isTypeSupported: () => true } }), true);
   assert.equal(mseSupported({ MediaSource: { isTypeSupported: () => false } }), false);
   assert.equal(mseSupported({ MediaSource: { isTypeSupported: () => { throw new Error('x'); } } }), false);
+});
+
+test('manifestUrl points at the playlist, never at a segment or quality file', () => {
+  const base = 'https://cache.libria.fun/videos/media/ts/10318/1/1080/';
+  assert.equal(
+    manifestUrl(`${base}aaaa.m3u8?countryIso=RU&isAuthorized=0`),
+    `${base}index.m3u8`,
+  );
+  assert.equal(manifestUrl(`${base}aaaa.m3u8`), `${base}index.m3u8`);
+  assert.equal(manifestUrl(`${base}seg1.ts`), `${base}index.m3u8`);
+  // A non-AniLibria URL is used as-is.
+  assert.equal(manifestUrl('https://example.com/live/playlist.m3u8'), 'https://example.com/live/playlist.m3u8');
+  assert.equal(manifestUrl(''), '');
+});
+
+test('hlsConfig keeps loading on one observable path', () => {
+  const config = hlsConfig({ maxBufferLength: 24 });
+  assert.equal(config.maxBufferLength, 24);
+  // The WebView worker + a patched XHR is exactly the combination that stalled.
+  assert.equal(config.enableWorker, false);
+  assert.equal(config.manifestLoadingMaxRetry, 3);
+  assert.equal(config.fragLoadingMaxRetryTimeout, 8000);
 });

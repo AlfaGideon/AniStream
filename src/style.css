@@ -542,3 +542,74 @@ select:focus,input:focus{border-color:var(--oui-blue);outline:none}
   .title-play,.title-actions .secondary-btn{height:46px;font-size:13px;padding:0 18px}
   .title-description{font-size:13px}
 }
+
+/* ── Profile: avatar, nickname, background, achievements ─────────────────── */
+body.has-profile-background{background-image:none}
+body.has-profile-background .app-shell{background-image:var(--profile-background);background-size:cover;background-position:center;background-attachment:fixed}
+.profile-screen{display:grid;gap:16px;max-width:1180px}
+.profile-hero{position:relative;border:1px solid var(--line);border-radius:18px;overflow:hidden;background:linear-gradient(135deg,#12203a,#0a0f1a 62%)}
+.profile-hero::after{content:'';position:absolute;inset:0;background:linear-gradient(90deg,rgba(5,7,12,.86),rgba(5,7,12,.35));z-index:0}
+.profile-hero-inner{position:relative;z-index:1;display:flex;align-items:center;gap:18px;padding:26px 24px;flex-wrap:wrap}
+.profile-avatar-block{position:relative;flex:none}
+.avatar.has-image,.top-avatar.has-image,.profile-avatar.has-image{padding:0;overflow:hidden;background:#0a101c}
+.avatar img,.top-avatar img,.profile-avatar img{width:100%;height:100%;object-fit:cover;display:block;border-radius:50%}
+.profile-avatar{width:92px;height:92px;display:grid;place-items:center;border-radius:50%;font-size:28px;font-weight:800;color:#fff;background:linear-gradient(140deg,#2563eb,#7c3aed);border:2px solid rgba(255,255,255,.22);box-shadow:0 12px 30px rgba(0,0,0,.45)}
+.profile-avatar.is-live{border-color:var(--accent2);box-shadow:0 0 0 3px rgba(59,130,246,.25),0 12px 30px rgba(0,0,0,.45);animation:livePulse 2.6s ease-in-out infinite}
+.profile-avatar-pick{position:absolute;right:-4px;bottom:-4px;width:32px;height:32px;border-radius:50%;display:grid;place-items:center;background:var(--accent);color:#fff;border:2px solid #05070c;cursor:pointer;overflow:hidden}
+.profile-avatar-pick input{position:absolute;inset:0;opacity:0;cursor:pointer;width:100%;height:100%}
+.profile-identity{flex:1;min-width:220px;display:grid;gap:5px}
+.profile-identity h1{font-family:Manrope,sans-serif;font-size:28px;letter-spacing:-1px;margin:2px 0 0}
+.profile-identity p{margin:0;color:#b9bac4;font-size:11px;line-height:1.6}
+.profile-avatar-note{font-size:9px;color:#8b8d99}
+.profile-hero-actions{display:flex;flex-direction:column;gap:8px;align-items:flex-start}
+.profile-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(272px,1fr));gap:14px}
+.profile-card{border:1px solid var(--line);border-radius:16px;background:rgba(10,16,28,.86);backdrop-filter:blur(9px);padding:16px 17px;display:grid;gap:12px;align-content:start}
+.profile-card-head{display:flex;align-items:center;justify-content:space-between}
+.profile-card-head small{font-size:9px;color:#82848f}
+.profile-field{display:grid;gap:6px}
+.profile-field>span{font-size:9px;color:#c5c6ce;display:flex;justify-content:space-between;align-items:center}
+.profile-field>span em{font-style:normal;color:#8f919c}
+.profile-field input[type=text],.profile-field input:not([type]){width:100%}
+.profile-field input{background:#070b12;border:1px solid rgba(255,255,255,.1);border-radius:9px;color:#eef2ff;padding:10px 12px;font-size:12px;outline:none}
+.profile-field input:focus{border-color:var(--accent2);box-shadow:0 0 0 3px rgba(37,99,235,.18)}
+.profile-field input[type=range]{padding:0;height:26px;accent-color:var(--accent);border:0;background:transparent}
+.profile-save-row{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.profile-save-row small{font-size:8px;color:#7d7f8a}
+.profile-accents{display:flex;gap:9px;flex-wrap:wrap}
+.accent-dot{width:28px;height:28px;border-radius:50%;border:2px solid transparent;background:var(--dot);padding:0;transition:transform .18s}
+.accent-dot:hover{transform:translateY(-2px)}
+.accent-dot.selected{border-color:#fff;box-shadow:0 0 0 3px rgba(255,255,255,.14)}
+.profile-background-row{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.profile-background-row small{font-size:8px;color:#7d7f8a}
+.profile-upload{position:relative;overflow:hidden;cursor:pointer}
+.profile-upload input{position:absolute;inset:0;opacity:0;width:100%;height:100%;cursor:pointer}
+.profile-hint{font-size:8px;color:#7d7f8a;line-height:1.6}
+.profile-stats{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.profile-stats>div{display:grid;gap:2px;padding:10px 11px;border-radius:11px;background:rgba(255,255,255,.035);border:1px solid rgba(255,255,255,.05)}
+.profile-stats b{font-family:Manrope,sans-serif;font-size:19px;letter-spacing:-.6px}
+.profile-stats span{font-size:8px;color:#8b8d99}
+.profile-badges{display:grid;gap:7px}
+.profile-badge{display:flex;align-items:center;gap:9px;padding:8px 10px;border-radius:10px;border:1px dashed rgba(255,255,255,.1);color:#83858f}
+.profile-badge>span{font-size:13px}
+.profile-badge.unlocked{border-style:solid;border-color:rgba(59,130,246,.45);background:rgba(37,99,235,.1);color:#dbe6ff}
+.profile-badge.unlocked>span{color:var(--accent2)}
+.profile-badge b{display:block;font-size:10px}
+.profile-badge small{font-size:8px;opacity:.8}
+.profile-tonight-row{display:flex;align-items:center;gap:11px}
+.profile-tonight-row img{width:52px;height:72px;object-fit:cover;border-radius:8px;flex:none}
+.profile-tonight-row b{display:block;font-size:12px;line-height:1.35}
+.profile-tonight-row small{font-size:8px;color:#8b8d99}
+.profile-tonight .primary-btn{justify-self:start}
+.profile-foot-note{font-size:9px;color:#7d7f8a;line-height:1.7;text-align:center}
+@keyframes livePulse{0%,100%{box-shadow:0 0 0 3px rgba(59,130,246,.18),0 12px 30px rgba(0,0,0,.45)}50%{box-shadow:0 0 0 6px rgba(59,130,246,.08),0 12px 30px rgba(0,0,0,.45)}}
+@media(max-width:760px){
+  .profile-hero-inner{padding:20px 16px;gap:14px}
+  .profile-identity h1{font-size:22px}
+  .profile-avatar{width:74px;height:74px;font-size:23px}
+  .profile-grid{grid-template-columns:1fr}
+  .profile-hero-actions{flex-direction:row;align-items:center;gap:12px;flex-wrap:wrap}
+  .profile-stats{grid-template-columns:1fr 1fr}
+}
+.quality-bar{display:flex;gap:6px;padding:2px 2px 9px}
+.quality-chip{border:1px solid rgba(255,255,255,.12);background:#0a101c;color:#a9aab4;border-radius:7px;padding:5px 10px;font-size:9px}
+.quality-chip.selected{border-color:var(--accent);background:rgba(37,99,235,.16);color:#dbe6ff}
