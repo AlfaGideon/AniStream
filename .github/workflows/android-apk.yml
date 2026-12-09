@@ -75,7 +75,7 @@ jobs:
         run: |
           args=("-PappVersionCode=${APP_VERSION_CODE}" "-PappVersionName=${APP_VERSION_NAME}")
           if [ "$ANISTREAM_SIGNING_READY" = "true" ]; then
-            args+=("-PsigningStoreFile=anistream-signing.p12" "-PsigningStorePassword=${ANISTREAM_KEYSTORE_PASSWORD}" "-PsigningKeyAlias=${ANISTREAM_KEY_ALIAS}" "-PsigningKeyPassword=${ANISTREAM_KEY_PASSWORD}")
+            args+=("-PsigningStoreFile=${ANISTREAM_KEYSTORE_PATH:-android/app/anistream-signing.p12}" "-PsigningStoreType=${ANISTREAM_KEYSTORE_TYPE:-PKCS12}" "-PsigningStorePassword=${ANISTREAM_KEYSTORE_PASSWORD}" "-PsigningKeyAlias=${ANISTREAM_KEY_ALIAS}" "-PsigningKeyPassword=${ANISTREAM_KEY_PASSWORD}")
           fi
           ./gradlew assembleDebug --no-daemon "${args[@]}"
 

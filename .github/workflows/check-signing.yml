@@ -31,13 +31,9 @@ jobs:
         with:
           node-version: '20'
 
-      - name: Decode signing key
+      - name: Derive the signing keystore from the passphrase
         env:
           ANISTREAM_SIGNING_KEY: ${{ secrets.ANISTREAM_SIGNING_KEY }}
-          ANISTREAM_KEYSTORE_BASE64: ${{ secrets.ANISTREAM_KEYSTORE_BASE64 }}
-          ANISTREAM_KEYSTORE_PASSWORD: ${{ secrets.ANISTREAM_KEYSTORE_PASSWORD }}
-          ANISTREAM_KEY_ALIAS: ${{ secrets.ANISTREAM_KEY_ALIAS }}
-          ANISTREAM_KEY_PASSWORD: ${{ secrets.ANISTREAM_KEY_PASSWORD }}
           SIGNING_ENV_FILE: ${{ runner.temp }}/anistream-signing.env
         run: |
           node scripts/android-signing.mjs
@@ -56,10 +52,13 @@ jobs:
               echo "❌ Секрет не распознан — APK будет подписан временным debug-ключом, OTA-обновления заблокированы."
               echo ""
               echo "Проверьте, что секрет называется ровно \`ANISTREAM_SIGNING_KEY\` и содержит"
-              echo "\`KEYSTORE_BASE64|STORE_PASSWORD|KEY_ALIAS|KEY_PASSWORD\`."
+              echo "парольную фразу из 5–6 слов через дефис, например \`swift-orbit-lantern-9-kiwi-mango\`."
               exit 0
             fi
-            echo "✅ Секрет распознан, APK будет подписан постоянным ключом — обновления устанавливаются поверх."
+            echo "✅ Секрет распознан: из фразы выведен постоянный ключ, APK будет подписан одним и тем же сертификатом — обновления устанавливаются поверх."
+            echo ""
+            echo "SHA-256 сертификата: \`$ANISTREAM_SIGNING_SHA256\`"
+            echo "Этот отпечаток должен совпадать в каждой сборке; если он изменился, значит изменился секрет."
             echo ""
             echo "Alias: \`${ANISTREAM_KEY_ALIAS}\`"
             echo ""
@@ -68,6 +67,8 @@ jobs:
               -storepass "$ANISTREAM_KEYSTORE_PASSWORD" 2>/dev/null \
               | grep -E "Alias name|Valid from|SHA256:|SHA-256:|Owner:|Signature algorithm" | head -12
             echo '```'
+            echo ""
+            echo "Ключ выводится из фразы детерминированно, поэтому его можно восстановить из одного секрета — но саму фразу всё равно храните в надёжном месте." 
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Clean up

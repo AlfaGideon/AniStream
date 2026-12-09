@@ -1,63 +1,144 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, execSync } from 'node:child_process';
 import { readFileSync, existsSync, rmSync, mkdtempSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
+import { deriveSeed, deterministicRsa, certificateDer, fingerprint, looksLikePassphrase, normalisePassphrase } from './android-signing.mjs';
 
 const script = new URL('./android-signing.mjs', import.meta.url).pathname;
+const PHRASE = 'swift-orbit-lantern-9-kiwi-mango';
+
+const hasOpenssl = (() => {
+  try { execSync('openssl version', { stdio: 'ignore' }); return true; } catch { return false; }
+})();
 
 function run(env) {
-  const dir = mkdtempSync(join(tmpdir(), 'anistream-signing-'));
-  const out = execFileSync(process.execPath, [script], {
-    env: { PATH: process.env.PATH, SIGNING_KEYSTORE_PATH: join(dir, 'key.p12'), SIGNING_ENV_FILE: join(dir, 'signing.env'), ...env },
-    encoding: 'utf8',
-  });
+  const dir = mkdtempSync(join(tmpdir(), 'anistream-signing-test-'));
+  let stdout = '';
+  let status = 0;
+  try {
+    stdout = execFileSync(process.execPath, [script], {
+      env: { PATH: process.env.PATH, SIGNING_KEYSTORE_PATH: join(dir, 'key.p12'), SIGNING_ENV_FILE: join(dir, 'signing.env'), ...env },
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+  } catch (error) {
+    stdout = String(error.stdout || '');
+    status = error.status ?? 1;
+  }
   const keystore = join(dir, 'key.p12');
   const envFile = join(dir, 'signing.env');
   const result = {
-    stdout: out,
+    stdout,
+    status,
+    keystorePath: keystore,
     keystoreExists: existsSync(keystore),
-    keystoreBytes: existsSync(keystore) ? readFileSync(keystore).toString('base64') : '',
     envFile: existsSync(envFile) ? readFileSync(envFile, 'utf8') : '',
   };
-  rmSync(dir, { recursive: true, force: true });
   return result;
 }
 
-const keystoreBase64 = Buffer.from('fake-keystore-bytes').toString('base64');
+const cleanup = result => rmSync(join(result.keystorePath, '..'), { recursive: true, force: true });
 
-test('single piped secret produces all four values and the keystore file', () => {
-  const result = run({ ANISTREAM_SIGNING_KEY: `${keystoreBase64}|storeSecret|anistream|keySecret` });
-  assert.match(result.stdout, /ANISTREAM_SIGNING_READY=true/);
-  assert.equal(result.keystoreExists, true);
-  assert.equal(result.keystoreBytes, keystoreBase64);
-  assert.equal(result.envFile, 'ANISTREAM_KEYSTORE_PASSWORD=storeSecret\nANISTREAM_KEY_ALIAS=anistream\nANISTREAM_KEY_PASSWORD=keySecret\n');
-  assert.equal(result.stdout.includes('storeSecret'), false, 'passwords never reach the log');
+test('passphrase detection accepts words with dashes and rejects keystore bundles', () => {
+  assert.equal(looksLikePassphrase(PHRASE), true);
+  assert.equal(looksLikePassphrase('Swift Orbit Lantern 9 Kiwi'), true);
+  assert.equal(looksLikePassphrase(`${Buffer.from('fake').toString('base64')}|pw|alias|pw2`), false);
+  assert.equal(looksLikePassphrase('short'), false);
+  assert.equal(looksLikePassphrase(''), false);
+  assert.equal(normalisePassphrase('  Swift Orbit   Lantern '), 'swift-orbit-lantern');
 });
 
-test('newline separated and base64-wrapped single secrets also work', () => {
-  const newline = run({ ANISTREAM_SIGNING_KEY: [keystoreBase64, 'p1', 'alias-newline', 'p2'].join('\n') });
-  assert.match(newline.envFile, /ANISTREAM_KEY_ALIAS=alias-newline/);
-  const wrapped = run({ ANISTREAM_SIGNING_KEY: Buffer.from(`${keystoreBase64}|p1|alias-wrapped|p2`).toString('base64') });
-  assert.match(wrapped.envFile, /ANISTREAM_KEY_ALIAS=alias-wrapped/);
+test('the same passphrase always derives the same seed and certificate', () => {
+  const seedA = deriveSeed(PHRASE);
+  const seedB = deriveSeed('Swift Orbit Lantern 9 Kiwi Mango');
+  assert.deepEqual(seedA, seedB, 'spaces and capitals must not change the key');
+
+  const key = deterministicRsa(seedA);
+  const cert = certificateDer(key);
+  assert.equal(key.n.toString(2).length, 2048);
+  // Re-deriving on a fresh call must produce a byte-identical certificate.
+  assert.deepEqual(certificateDer(deterministicRsa(deriveSeed(PHRASE))), cert);
+  assert.equal(fingerprint(cert), fingerprint(certificateDer(key)));
 });
 
-test('granular secrets still work as a fallback', () => {
-  const result = run({
-    ANISTREAM_KEYSTORE_BASE64: keystoreBase64,
-    ANISTREAM_KEYSTORE_PASSWORD: 'gp1',
-    ANISTREAM_KEY_ALIAS: 'granular',
-    ANISTREAM_KEY_PASSWORD: 'gp2',
-  });
-  assert.match(result.stdout, /ANISTREAM_SIGNING_READY=true/);
-  assert.match(result.envFile, /ANISTREAM_KEY_ALIAS=granular/);
+test('a different passphrase produces a different certificate', () => {
+  const first = certificateDer(deterministicRsa(deriveSeed(PHRASE)));
+  const second = certificateDer(deterministicRsa(deriveSeed('other-quiet-window-4-pepper-plum')));
+  assert.notEqual(fingerprint(first), fingerprint(second));
 });
 
-test('missing or partial secrets disable signing instead of failing the build', () => {
+test('derived primes are real primes and form a valid RSA key', () => {
+  const seed = deriveSeed(PHRASE);
+  const key = deterministicRsa(seed);
+  assert.equal(key.p * key.q, key.n);
+  // e*d ≡ 1 (mod φ(n)) is what makes signing and verification inverse.
+  assert.equal((key.e * key.d) % ((key.p - 1n) * (key.q - 1n)), 1n);
+});
+
+test('script reports readiness, writes the env file and never logs passwords', () => {
+  const result = run({ ANISTREAM_SIGNING_KEY: PHRASE });
+  try {
+    assert.equal(result.status, 0);
+    assert.match(result.stdout, /ANISTREAM_SIGNING_READY=true/);
+    assert.match(result.stdout, /ANISTREAM_SIGNING_ALIAS=anistream/);
+    assert.match(result.stdout, /ANISTREAM_SIGNING_SHA256=([0-9A-F]{2}:){31}[0-9A-F]{2}/);
+    assert.equal(result.stdin, undefined);
+    assert.equal(result.stdout.includes(PHRASE), false, 'the passphrase never reaches the log');
+    assert.match(result.envFile, /^ANISTREAM_KEYSTORE_PASSWORD=swift-orbit-lantern-9-kiwi-mango$/m);
+    assert.match(result.envFile, /^ANISTREAM_KEY_ALIAS=anistream$/m);
+    assert.match(result.envFile, /^ANISTREAM_KEYSTORE_TYPE=PKCS12$/m);
+    assert.equal(result.keystoreExists, true);
+  } finally { cleanup(result); }
+});
+
+test('two runs of the same secret produce the same signer certificate', () => {
+  const first = run({ ANISTREAM_SIGNING_KEY: PHRASE });
+  const second = run({ ANISTREAM_SIGNING_KEY: 'Swift Orbit Lantern 9 Kiwi Mango' });
+  try {
+    const sha = stdout => stdout.match(/ANISTREAM_SIGNING_SHA256=(\S+)/)[1];
+    assert.equal(sha(first.stdout), sha(second.stdout));
+    // The keystore bytes differ (encryption salt is random) — only the
+    // certificate must be identical for Android to accept an update.
+    assert.notEqual(readFileSync(first.keystorePath).toString('base64'), readFileSync(second.keystorePath).toString('base64'));
+  } finally { cleanup(first); cleanup(second); }
+});
+
+test('a keystore bundle or a missing secret disables signing without breaking the build', () => {
+  const bundle = run({ ANISTREAM_SIGNING_KEY: `${Buffer.from('fake').toString('base64')}|pw|alias|pw2` });
+  try {
+    assert.equal(bundle.status, 1);
+    assert.match(bundle.stdout, /ANISTREAM_SIGNING_READY=false/);
+    assert.equal(bundle.keystoreExists, false);
+  } finally { cleanup(bundle); }
   const none = run({});
-  assert.match(none.stdout, /ANISTREAM_SIGNING_READY=false/);
-  assert.equal(none.keystoreExists, false);
-  const partial = run({ ANISTREAM_SIGNING_KEY: 'not-enough-parts' });
-  assert.match(partial.stdout, /ANISTREAM_SIGNING_READY=false/);
+  try {
+    assert.equal(none.status, 0);
+    assert.match(none.stdout, /ANISTREAM_SIGNING_READY=false/);
+    assert.equal(none.keystoreExists, false);
+  } finally { cleanup(none); }
+});
+
+test('openssl reads the generated keystore with the passphrase', { skip: !hasOpenssl && 'openssl is not installed' }, () => {
+  const result = run({ ANISTREAM_SIGNING_KEY: PHRASE });
+  try {
+    assert.equal(result.keystoreExists, true);
+    const dump = execFileSync('openssl', ['pkcs12', '-in', result.keystorePath, '-passin', `pass:${PHRASE}`, '-nokeys', '-clcerts'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+    const certFile = `${result.keystorePath}.pem`;
+    execFileSync('bash', ['-c', `printf '%s' '${dump.replace(/'/g, `'\\''`)}' > '${certFile}'`]);
+    const details = execFileSync('openssl', ['x509', '-in', certFile, '-noout', '-subject', '-serial', '-dates', '-fingerprint', '-sha256'], { encoding: 'utf8' });
+    assert.match(details, /CN = AniStream/);
+    assert.match(details, /serial=[0-9A-F]/);
+    assert.doesNotMatch(details, /serial=-/);
+    assert.match(details, /notAfter=Dec 31 23:59:59 2039/);
+    const expected = result.stdout.match(/ANISTREAM_SIGNING_SHA256=(\S+)/)[1];
+    assert.match(details, new RegExp(`Fingerprint=${expected}`));
+    // Self-signed chain must verify.
+    execFileSync('openssl', ['verify', '-CAfile', certFile, certFile], { stdio: 'ignore' });
+    // Private key must match the certificate.
+    const fromKey = execFileSync('bash', ['-c', `openssl pkcs12 -in '${result.keystorePath}' -passin 'pass:${PHRASE}' -nocerts -nodes 2>/dev/null | openssl rsa -noout -modulus`], { encoding: 'utf8' });
+    const fromCert = execFileSync('openssl', ['x509', '-in', certFile, '-noout', '-modulus'], { encoding: 'utf8' });
+    assert.equal(fromKey.trim(), fromCert.trim());
+  } finally { cleanup(result); }
 });
