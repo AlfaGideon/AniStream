@@ -4,7 +4,7 @@ import { execFileSync, execSync } from 'node:child_process';
 import { readFileSync, existsSync, rmSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { deriveSeed, deterministicRsa, certificateDer, fingerprint, looksLikePassphrase, normalisePassphrase } from './android-signing.mjs';
+import { deriveSeed, deterministicRsa, certificateDer, fingerprint, looksLikePassphrase, normalisePassphrase, passphraseStrength } from './android-signing.mjs';
 
 const script = new URL('./android-signing.mjs', import.meta.url).pathname;
 const PHRASE = 'swift-orbit-lantern-9-kiwi-mango';
@@ -149,5 +149,33 @@ test('openssl reads the generated keystore with the passphrase', { skip: !hasOpe
     const fromKey = execFileSync('bash', ['-c', `openssl pkcs12 -in '${result.keystorePath}' -passin 'pass:${PHRASE}' -nocerts -nodes 2>/dev/null | openssl rsa -noout -modulus`], { encoding: 'utf8' });
     const fromCert = execFileSync('openssl', ['x509', '-in', certFile, '-noout', '-modulus'], { encoding: 'utf8' });
     assert.equal(fromKey.trim(), fromCert.trim());
+  } finally { cleanup(result); }
+});
+
+test('weak passphrases are refused, memorable ones only warn', () => {
+  // Dictionary words, keyboard walks, years and repeats fall to a word-list
+  // attack — and the signing key is derived from the phrase.
+  for (const weak of ['anime-anime-anime-2024', 'qwerty-asdf-zxcv-1234', 'naruto-sakura-2020-android-pass', 'abc']) {
+    const result = passphraseStrength(weak);
+    assert.equal(result.ok, false, `${weak} must be refused`);
+    assert.ok(result.entropy < 40);
+  }
+  const documented = passphraseStrength(PHRASE);
+  assert.equal(documented.ok, true, 'an already configured secret keeps working');
+  assert.equal(documented.recommended, false, 'but it is reported as below the recommendation');
+
+  const strong = passphraseStrength('birch-cobalt-tundra-quartz-nomad-yarrow');
+  assert.equal(strong.ok, true);
+  assert.equal(strong.recommended, false); // 66 bits: accepted, still nudged upward
+  assert.equal(passphraseStrength('birch-cobalt-tundra-quartz-nomad-yarrow-vulkan').recommended, true);
+});
+
+test('the script fails the build for a weak secret instead of publishing a weak key', () => {
+  const result = run({ ANISTREAM_SIGNING_KEY: 'anime-anime-anime-2024' });
+  try {
+    assert.equal(result.status, 1);
+    assert.match(result.stdout, /ANISTREAM_SIGNING_READY=false/);
+    assert.match(result.stdout, /too weak/);
+    assert.equal(result.keystoreExists, false);
   } finally { cleanup(result); }
 });
